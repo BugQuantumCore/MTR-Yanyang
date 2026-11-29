@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.core.generated.data.HomeSchema;
 import org.mtr.core.serializer.ReaderBase;
 import org.mtr.core.simulation.Simulator;
+import org.mtr.core.tool.Utilities;
 
 import java.util.function.Consumer;
 
@@ -67,7 +68,9 @@ public final class Home extends HomeSchema {
 	public void tick() {
 		if (data instanceof Simulator simulator) {
 			int adjustments = 0;
-			while (passengers.size() != population && adjustments < MAX_PASSENGERS_PER_TICK) {
+			// The emptiness check guards a negative population (a typo or a bad API value):
+			// removeFirst() on an empty set would otherwise throw on every tick.
+			while (adjustments < MAX_PASSENGERS_PER_TICK && (passengers.size() < population || !passengers.isEmpty() && passengers.size() > population)) {
 				if (passengers.size() > population) {
 					passengers.removeFirst().clearVehicleReferences(simulator);
 				} else {
@@ -99,6 +102,14 @@ public final class Home extends HomeSchema {
 	}
 
 	public void setPopulation(long population) {
-		this.population = population;
+		// Negative values made the convergence loop above remove passengers from an empty set
+		// (throwing every tick); cap the upper end so a typo or a bad API value cannot ask the
+		// simulator to grow an unbounded population.
+		this.population = Utilities.clampSafe(population, 0, MAX_POPULATION);
 	}
+
+	/**
+	 * Upper bound for a home's population; far beyond anything a simulator can tick.
+	 */
+	private static final long MAX_POPULATION = 1_000_000L;
 }

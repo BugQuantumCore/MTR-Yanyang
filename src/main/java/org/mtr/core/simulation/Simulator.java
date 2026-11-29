@@ -17,8 +17,10 @@ import org.mtr.core.tool.Utilities;
 import org.mtr.legacy.data.LegacyRailLoader;
 
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Per-dimension simulation engine — one {@link Simulator} per Minecraft world / dimension.
@@ -458,7 +460,50 @@ public class Simulator extends Data implements Utilities {
 	}
 
 	/**
+	 * Log-once bookkeeping for simulation steps and entities that threw; bounded so a
+	 * pathological network cannot grow it without end.
+	 */
+	private final ObjectOpenHashSet<String> loggedFailures = new ObjectOpenHashSet<>();
+	private static final int LOGGED_FAILURES_LIMIT = 256;
+
+	private void logFailure(String key, Throwable t) {
+		if (loggedFailures.size() >= LOGGED_FAILURES_LIMIT && !loggedFailures.contains(key)) {
+			loggedFailures.clear();
+		}
+		if (loggedFailures.add(key)) {
+			log.error("[{}] failed; further failures of this step or entity are silenced until the log key set is recycled", key, t);
+		}
+	}
+
+	/** Run one simulation step; a throwable is logged once under {@code key} instead of aborting the tick. */
+	private void runStep(String key, Runnable runnable) {
+		try {
+			runnable.run();
+		} catch (Throwable t) {
+			logFailure(key, t);
+		}
+	}
+
+	/** Run {@code action} for every item; one throwing item is logged once (keyed by its id) and the rest still run. */
+	private <T> void runEach(String type, Collection<T> items, Function<T, Object> idFunction, Consumer<T> action) {
+		for (final T item : items) {
+			try {
+				action.accept(item);
+			} catch (Throwable t) {
+				logFailure(type + "-" + idFunction.apply(item), t);
+			}
+		}
+	}
+
+	/**
 	 * The main simulation tick loop
+	 *
+	 * <p>Every step and every entity is isolated: a throwing rail, depot, siding, vehicle, lift,
+	 * home or landmark is logged once and skipped, so a single broken entity can no longer
+	 * abort the tick for everything after it. The queues (HTTP servlet runs, directions,
+	 * client-to-server messages) are drained in a {@code finally} block so they keep flowing
+	 * even when the simulation half of the tick failed — otherwise one bad entity silently
+	 * froze every dashboard request and mod operation for the dimension.</p>
 	 *
 	 * @param millisElapsed the number of milliseconds since the last tick
 	 */
@@ -468,46 +513,63 @@ public class Simulator extends Data implements Utilities {
 		currentPassengerDirectionsRequests = 0;
 
 		try {
-			vehiclePositions.forEach(vehiclePositionsForTransportMode -> {
+			runStep("positions", () -> vehiclePositions.forEach(vehiclePositionsForTransportMode -> {
 				if (!vehiclePositionsForTransportMode.isEmpty()) {
 					vehiclePositionsForTransportMode.removeFirst();
 				}
 				vehiclePositionsForTransportMode.add(new Object2ObjectAVLTreeMap<>());
-			});
+			}));
 
-			rails.forEach(rail -> rail.tick1(this));
-			rails.forEach(rail -> rail.tick2(millisElapsed));
-			depots.forEach(Depot::tick);
+			runEach("rail", rails, Rail::getHexId, rail -> rail.tick1(this));
+			runEach("rail", rails, Rail::getHexId, rail -> rail.tick2(millisElapsed));
+			runEach("depot", depots, Depot::getId, Depot::tick);
 
 			// Try setting a siding's default path data
 			// If a siding doesn't have a rail associated with it, it should be removed from the data set
-			if (sidings.removeIf(Siding::tick)) {
-				sync();
-			}
+			runStep("siding-tick", () -> {
+				if (sidings.removeIf(siding -> {
+					try {
+						return siding.tick();
+					} catch (Throwable t) {
+						logFailure("siding-" + siding.getId(), t);
+						return false;
+					}
+				})) {
+					sync();
+				}
+			});
 
 			jammedRouteIds.clear();
-			sidings.forEach(siding -> siding.simulateVehicles(millisElapsed, vehiclePositions.get(siding.getTransportModeOrdinal())));
-			clients.forEach(client -> client.sendUpdates(this));
+			runEach("siding", sidings, Siding::getId, siding -> siding.simulateVehicles(millisElapsed, vehiclePositions.get(siding.getTransportModeOrdinal())));
+			runEach("client", clients, client -> client.uuid.toString(), client -> client.sendUpdates(this));
 
 			if (autoSave) {
-				save(true);
+				// Clear the flag first: a persistently failing save (full disk) must not retry every tick.
 				autoSave = false;
+				runStep("save", () -> save(true));
 			}
 
-			lifts.forEach(lift -> lift.tick(millisElapsed));
-			landmarks.forEach(Landmark::tick);
-			homes.forEach(Home::tick);
-
-			// Process queued runs
-			queuedRuns.process(Runnable::run);
+			runEach("lift", lifts, Lift::getId, lift -> lift.tick(millisElapsed));
+			runEach("landmark", landmarks, Landmark::getId, Landmark::tick);
+			runEach("home", homes, Home::getId, Home::tick);
+		} catch (Throwable e) {
+			logFailure("tick", e);
+		} finally {
+			// Process queued runs — HTTP servlets and the embedding mod block on these, so they must
+			// be drained even when the simulation half of the tick failed.
+			runStep("queued-runs", () -> queuedRuns.process(Runnable::run));
 
 			// Directions
-			directionsFinder.tick();
+			runStep("directions", directionsFinder::tick);
 
 			// Process messages
-			messageQueueC2S.process(queueObject -> queueObject.runCallback(OperationProcessor.process(queueObject.key, queueObject.data, this)));
-		} catch (Throwable e) {
-			log.fatal("", e);
+			runStep("messages-c2s", () -> messageQueueC2S.process(queueObject -> {
+				try {
+					queueObject.runCallback(OperationProcessor.process(queueObject.key, queueObject.data, this));
+				} catch (Throwable t) {
+					logFailure("message-" + queueObject.key, t);
+				}
+			}));
 		}
 	}
 

@@ -81,8 +81,9 @@ public interface Utilities {
 	}
 
 	static double round(double value, int decimalPlaces) {
+		// Ten or more places overflow the int factor and silently produce garbage rounding.
 		int factor = 1;
-		for (int i = 0; i < decimalPlaces; i++) {
+		for (int i = 0; i < clampSafe(decimalPlaces, 0, 9); i++) {
 			factor *= 10;
 		}
 		return (double) Math.round(value * factor) / factor;
@@ -219,24 +220,43 @@ public interface Utilities {
 		return Math.min(Math.max(value, min), max);
 	}
 
+	/**
+	 * Wrap {@code value} into {@code [min, max]} by adding or subtracting {@code totalDegrees}.
+	 *
+	 * <p>Same result as the previous additive loop, computed in constant time. That loop never
+	 * terminated for a non-positive {@code totalDegrees}, an infinite {@code value}, or a window
+	 * narrower than {@code totalDegrees} (it oscillated forever), and for a value far outside
+	 * the window it iterated once per period.</p>
+	 */
 	static long circularClamp(long value, long min, long max, long totalDegrees) {
-		long result = value;
-		while (result < min) {
-			result += totalDegrees;
+		if (totalDegrees <= 0) {
+			return value;
 		}
-		while (result > max) {
-			result -= totalDegrees;
+		long result = value;
+		if (result < min) {
+			result += totalDegrees * Math.ceilDiv(min - result, totalDegrees);
+		} else if (result > max) {
+			result -= totalDegrees * Math.ceilDiv(result - max, totalDegrees);
+		}
+		if (result < min || result > max) {
+			// Degenerate window or overflow: the loop could never have settled here.
+			result = clampSafe(value, min, max);
 		}
 		return result;
 	}
 
 	static double circularClamp(double value, double min, double max, double totalDegrees) {
-		double result = value;
-		while (result < min) {
-			result += totalDegrees;
+		if (totalDegrees <= 0 || !Double.isFinite(value) || !Double.isFinite(min)) {
+			return value;
 		}
-		while (result > max) {
-			result -= totalDegrees;
+		double result = value;
+		if (result < min) {
+			result += totalDegrees * Math.ceil((min - result) / totalDegrees);
+		} else if (result > max) {
+			result -= totalDegrees * Math.ceil((result - max) / totalDegrees);
+		}
+		if (result < min || result > max) {
+			result = clampSafe(value, min, max);
 		}
 		return result;
 	}
@@ -280,6 +300,9 @@ public interface Utilities {
 			if (result != null) {
 				return result;
 			}
+			// Busy-wait by design (the caller bounds it to a few milliseconds); hint the CPU so
+			// the spinning core shares execution with the simulator's other threads.
+			Thread.onSpinWait();
 		}
 		return null;
 	}
@@ -297,8 +320,15 @@ public interface Utilities {
 
 	static void awaitTermination(ExecutorService executorService) {
 		try {
-			while (!executorService.awaitTermination(5, TimeUnit.MINUTES)) {
-				LOGGER.warn("Termination failed, retrying...");
+			// Bound the wait: a tick that hangs (a true infinite loop in a path search, say) used to
+			// retry every five minutes forever, which hung the host's shutdown chain with it.
+			// Escalate to an interrupt, then give up so the caller can still save and exit.
+			if (!executorService.awaitTermination(5, TimeUnit.MINUTES)) {
+				LOGGER.warn("Termination failed, interrupting remaining tasks...");
+				executorService.shutdownNow();
+				if (!executorService.awaitTermination(1, TimeUnit.MINUTES)) {
+					LOGGER.error("Executor did not terminate; continuing shutdown without it");
+				}
 			}
 		} catch (InterruptedException e) {
 			// Restore the interrupt flag (CODE_STYLES §3.14) so callers can react.

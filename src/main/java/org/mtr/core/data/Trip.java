@@ -51,6 +51,10 @@ public class Trip implements Utilities {
 		}
 
 		final int tripsCount = trips.size();
+		if (tripsCount == 0) {
+			// `trips.get(tempTripIndex % tripsCount)` below would divide by zero.
+			return;
+		}
 		int tempTripIndex = tripIndexInBlock;
 		int tempTripStopIndex = tripStopIndex + 1;
 

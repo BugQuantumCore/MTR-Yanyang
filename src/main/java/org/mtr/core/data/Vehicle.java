@@ -132,15 +132,29 @@ public class Vehicle extends VehicleSchema implements Utilities {
 				simulateInDepot();
 			} else {
 				// If the vehicle is on route normally
-				currentIndex = Utilities.getIndexFromConditionalList(vehicleExtraData.immutablePath, railProgress);
-				if (speed <= 0) {
-					// If the vehicle is stopped (at a platform or waiting for a signal)
-					speed = 0;
-					simulateStopped(millisElapsed, vehiclePositions, currentIndex);
-				} else {
-					// If the vehicle is moving normally
-					simulateMoving(millisElapsed, vehiclePositions, currentIndex);
-				}
+					final int pathIndex = Utilities.getIndexFromConditionalList(vehicleExtraData.immutablePath, railProgress);
+					if (pathIndex < 0) {
+						// The vehicle's position is outside its path — a NaN speed left over from a bad
+						// schedule, or a path that was regenerated shorter while it was running. Indexing
+						// the path with -1 used to throw on every tick and, through the tick-level
+						// catch, freeze everything simulated after this vehicle.
+						if (Double.isFinite(railProgress)) {
+							log.warn("Vehicle {} on siding {} is outside its path (railProgress={}); returning it to the depot", id, siding == null ? 0 : siding.getId(), railProgress);
+						}
+						deviationSpeedAdjustment = 1;
+						simulateInDepot();
+						currentIndex = 0;
+					} else {
+						currentIndex = pathIndex;
+						if (speed <= 0) {
+							// If the vehicle is stopped (at a platform or waiting for a signal)
+							speed = 0;
+							simulateStopped(millisElapsed, vehiclePositions, currentIndex);
+						} else {
+							// If the vehicle is moving normally
+							simulateMoving(millisElapsed, vehiclePositions, currentIndex);
+						}
+					}
 			}
 		} else {
 			currentIndex = 0;
@@ -203,11 +217,22 @@ public class Vehicle extends VehicleSchema implements Utilities {
 				final double endRailProgress = vehicleExtraData.immutablePath.get((int) nextStoppingIndexAto).getEndDistance();
 				final double distance = endRailProgress - railProgress;
 				final double scheduledDuration = getTimeAlongRoute(endRailProgress) - getTimeAlongRoute(railProgress);
-				final double expectedDuration = Math.max(1, scheduledDuration - deviation);
-				final double averageSpeed = distance / scheduledDuration;
-				final double expectedSpeed = distance / expectedDuration;
-				deviationSpeedAdjustment = Math.min(expectedSpeed / averageSpeed, siding.getDelayedVehicleSpeedIncreasePercentage() / 100F + 1);
+				// The adjustment is only meaningful when the schedule actually covers this stretch.
+				// A zero or negative duration (time-along-route unavailable, -1 for both ends) used
+				// to produce an adjustment of 0 — or NaN for a zero distance — which froze the train
+				// at the depot exit or poisoned its speed and position for the rest of the run.
+				if (distance > 0 && scheduledDuration > 0) {
+					final double expectedDuration = Math.max(1, scheduledDuration - deviation);
+					final double averageSpeed = distance / scheduledDuration;
+					final double expectedSpeed = distance / expectedDuration;
+					deviationSpeedAdjustment = Math.min(expectedSpeed / averageSpeed, siding.getDelayedVehicleSpeedIncreasePercentage() / 100F + 1);
+				} else {
+					deviationSpeedAdjustment = 1;
+				}
 			} else {
+				deviationSpeedAdjustment = 1;
+			}
+			if (!Double.isFinite(deviationSpeedAdjustment) || deviationSpeedAdjustment <= 0) {
 				deviationSpeedAdjustment = 1;
 			}
 		}

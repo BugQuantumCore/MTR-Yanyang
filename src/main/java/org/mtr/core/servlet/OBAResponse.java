@@ -95,8 +95,8 @@ public final class OBAResponse extends ResponseBase<Object> {
 						stopWithArrivalsAndDepartures,
 						currentMillis,
 						platform,
-						Math.max(0, (int) getParameter("minutesBefore", 5)) * 60000,
-						Math.max(0, (int) getParameter("minutesAfter", 35)) * 60000
+						getMinutesParameterMillis("minutesBefore", 5),
+						getMinutesParameterMillis("minutesAfter", 35)
 					);
 				}
 			})));
@@ -181,6 +181,17 @@ public final class OBAResponse extends ResponseBase<Object> {
 			log.debug("getLatLonParameter() returning null (lat={}, lon={})", parameters.get("lat"), parameters.get("lon"), e);
 		}
 		return null;
+	}
+
+	/**
+	 * Convert a client-supplied minutes window to milliseconds, clamped to [0, 24 h]. The previous
+	 * {@code (int)} cast of a huge value overflowed when multiplied by 60 000, and an enormous
+	 * window made the arrival iteration run for millions of timetable periods on the simulator
+	 * thread.
+	 */
+	private int getMinutesParameterMillis(String name, double defaultMinutes) {
+		final double minutes = Math.max(0, getParameter(name, defaultMinutes));
+		return (int) (Math.min(minutes, 24 * 60) * 60_000);
 	}
 
 	private double getParameter(String name, double defaultValue) {

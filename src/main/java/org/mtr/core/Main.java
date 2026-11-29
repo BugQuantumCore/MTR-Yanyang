@@ -202,8 +202,10 @@ public class Main {
 			try {
 				final String line = reader.readLine();
 				if (line == null) {
-					// Stdin closed (e.g. nohup'd background process) — keep ticking, no commands available.
-					stop();
+					// Stdin closed (nohup'd / service-managed process) — keep ticking, no console commands
+					// available. Stopping here shut the whole simulator down the moment a deployment ran it
+					// without a console.
+					log.info("Console input closed; continuing without console commands");
 					return;
 				}
 				final String[] input = line.trim().toLowerCase(Locale.ENGLISH).replaceAll("[^a-z ]", "").split(" ");

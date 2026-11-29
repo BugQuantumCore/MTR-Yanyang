@@ -358,7 +358,10 @@ public class Lift extends LiftSchema implements Utilities {
 			final long distance1 = distances.getLong(i - 1);
 			final long distance2 = distances.getLong(i);
 			if (Utilities.isBetween(railProgress, distance1, distance2)) {
-				return percentageCallback.apply((railProgress - distance1) / (distance2 - distance1), i);
+				// Two floors at the same position give a zero-length segment: dividing by it
+				// produced a NaN percentage (and NaN lift positions on the client).
+				final double percentage = distance2 > distance1 ? (railProgress - distance1) / (distance2 - distance1) : 0;
+				return percentageCallback.apply(percentage, i);
 			}
 		}
 		return defaultValue;

@@ -315,7 +315,14 @@ public final class Siding extends SidingSchema implements Utilities {
 		final ObjectArraySet<Vehicle> trainsToRemove = new ObjectArraySet<>();
 		final LongOpenHashSet visitedDepartureIndices = new LongOpenHashSet();
 		for (final Vehicle vehicle : vehicleIdMap.values()) {
-			vehicle.simulate(millisElapsed, vehiclePositions, vehicleTimesAlongRoute);
+			try {
+				vehicle.simulate(millisElapsed, vehiclePositions, vehicleTimesAlongRoute);
+			} catch (Throwable t) {
+				// One throwing vehicle must not abort the rest of the siding (and the tick): log
+				// it once per vehicle and carry on with the others.
+				logVehicleFailure(vehicle, t);
+				continue;
+			}
 
 			if (vehicle.closeToDepot()) {
 				spawnTrain = false;
@@ -436,6 +443,23 @@ public final class Siding extends SidingSchema implements Utilities {
 	@Nullable
 	public Vehicle getVehicleById(long vehicleId) {
 		return vehicleIdMap.get(vehicleId);
+	}
+
+	/**
+	 * Log-once bookkeeping for vehicles whose simulation threw; bounded so a pathological
+	 * network cannot grow it without end.
+	 */
+	private static final ObjectOpenHashSet<String> LOGGED_VEHICLE_FAILURES = new ObjectOpenHashSet<>();
+	private static final int LOGGED_VEHICLE_FAILURES_LIMIT = 256;
+
+	private void logVehicleFailure(Vehicle vehicle, Throwable t) {
+		final String key = getHexId() + ":" + vehicle.getId();
+		if (LOGGED_VEHICLE_FAILURES.size() >= LOGGED_VEHICLE_FAILURES_LIMIT && !LOGGED_VEHICLE_FAILURES.contains(key)) {
+			LOGGED_VEHICLE_FAILURES.clear();
+		}
+		if (LOGGED_VEHICLE_FAILURES.add(key)) {
+			log.error("Vehicle {} on siding {} {} failed to simulate; further failures of this vehicle are silenced", vehicle.getId(), getDepotName(), name, t);
+		}
 	}
 
 	/**
@@ -575,11 +599,13 @@ public final class Siding extends SidingSchema implements Utilities {
 		if (area == null) {
 			return defaultAmount;
 		} else if (transportMode.continuousMovement) {
-			return (long) Depot.CONTINUOUS_MOVEMENT_FREQUENCY * area.savedRails.size();
+			return Math.max(1, (long) Depot.CONTINUOUS_MOVEMENT_FREQUENCY * area.savedRails.size());
 		} else if (area.getRepeatInfinitely()) {
-			return Math.round(timeOffsetForRepeating);
+			// Rounding a sub-millisecond repeat offset to 0 would make every timetable lookup
+			// divide by zero; clamp to the smallest sane interval instead.
+			return Math.max(1, Math.round(timeOffsetForRepeating));
 		} else if (data instanceof final Simulator simulator && !area.getUseRealTime()) {
-			return simulator.getGameMillisPerDay() * area.getRepeatDepartures();
+			return Math.max(1, simulator.getGameMillisPerDay() * area.getRepeatDepartures());
 		} else {
 			return defaultAmount;
 		}
@@ -697,6 +723,11 @@ public final class Siding extends SidingSchema implements Utilities {
 		}
 
 		final long repeatInterval = getRepeatInterval(MILLIS_PER_DAY);
+		if (repeatInterval <= 0) {
+			// A non-positive interval would divide by zero below and never advance the
+			// arrival window; there is nothing sensible to return in that state.
+			return;
+		}
 
 		tripStopTimes.forEach(stopTime -> {
 			final Trip trip = stopTime.trip;
@@ -830,6 +861,11 @@ public final class Siding extends SidingSchema implements Utilities {
 				}
 			}
 
+			// Use the clamped values the setters enforce: this runs during init() before the
+			// clamping at the end of init(), and a zero acceleration from a corrupt save would
+			// otherwise leave speed at 0 forever — an infinite loop on the simulator thread.
+			final double acceleration = transportMode.continuousMovement ? MAX_ACCELERATION : roundAcceleration(this.acceleration);
+			final double deceleration = transportMode.continuousMovement ? MAX_ACCELERATION : roundAcceleration(this.deceleration);
 			double railProgress = (railLength + totalVehicleLength) / 2;
 			double nextStoppingDistance = 0;
 			double speed = 0;

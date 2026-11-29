@@ -55,7 +55,19 @@ public abstract class RefreshableObject<T> {
 		}
 
 		if (currentRefreshStep >= 0) {
-			final T newData = refresh(currentRefreshStep);
+			final T newData;
+			final int refreshStep = currentRefreshStep;
+			try {
+				newData = refresh(refreshStep);
+			} catch (Throwable t) {
+				// A throwing refresh step used to propagate into the caller's tick on every
+				// subsequent tick (the step counter never advanced past the failure), which
+				// stalled everything scheduled after it. Skip the broken step so the cycle
+				// still completes; it is retried on the next cycle after the normal timeout.
+				currentRefreshStep++;
+				Utilities.LOGGER.error("Refresh step {} of {} failed; skipping it for this refresh cycle", refreshStep, getClass().getName(), t);
+				return true;
+			}
 			final long refreshTime = System.currentTimeMillis() - millis;
 			totalRefreshTime += refreshTime;
 			longestRefreshTime = Math.max(longestRefreshTime, refreshTime);

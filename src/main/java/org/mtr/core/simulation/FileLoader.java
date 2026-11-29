@@ -11,9 +11,11 @@ import org.mtr.core.serializer.MessagePackWriter;
 import org.mtr.core.serializer.SerializedDataBaseWithId;
 
 import java.io.InputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
@@ -31,6 +33,10 @@ public class FileLoader<T extends SerializedDataBaseWithId> {
 	private final Path path;
 	private final boolean threadedFileLoading;
 	private final Object2IntAVLTreeMap<String> fileHashes = new Object2IntAVLTreeMap<>();
+	/**
+	 * Suffix of the temporary file an entity is serialised into before it replaces its target.
+	 */
+	private static final String TEMP_FILE_SUFFIX = ".tmp";
 
 	public FileLoader(ObjectSet<T> dataSet, Function<MessagePackReader, T> getData, Path rootPath, String key, boolean threadedFileLoading) {
 		this.key = key;
@@ -95,7 +101,15 @@ public class FileLoader<T extends SerializedDataBaseWithId> {
 		try (final Stream<Path> pathStream = Files.list(path)) {
 			pathStream.forEach(idFolder -> {
 				try (final Stream<Path> folderStream = Files.list(idFolder)) {
-					folderStream.forEach(idFile -> consumer.accept(combineAsPath(idFolder, idFile), idFile));
+					folderStream.forEach(idFile -> {
+						if (idFile.getFileName().toString().endsWith(TEMP_FILE_SUFFIX)) {
+							// A leftover temporary file is an interrupted write, not data — remove it so the
+							// folder cleanup below can also delete an otherwise empty folder.
+							deleteQuietly(idFile);
+						} else {
+							consumer.accept(combineAsPath(idFolder, idFile), idFile);
+						}
+					});
 				} catch (Exception e) {
 					log.error("Failed to list files in {}", idFolder, e);
 				}
@@ -130,8 +144,11 @@ public class FileLoader<T extends SerializedDataBaseWithId> {
 
 	private int writeDirtyDataToFile(ObjectImmutableList<ObjectArrayList<String>> checkFilesToDelete, ObjectArrayList<T> dirtyData, Function<T, String> getFileName, boolean useReducedHash) {
 		int filesWritten = 0;
-		while (!dirtyData.isEmpty()) {
-			final T data = dirtyData.removeFirst();
+		// Iterate by index: removeFirst() on an ObjectArrayList shifts the whole remaining list,
+		// which made a save of n entities quadratic (tens of thousands of rails meant seconds of
+		// array copying per autosave).
+		for (int i = 0; i < dirtyData.size(); i++) {
+			final T data = dirtyData.get(i);
 
 			if (data.isValid()) {
 				final String fileName = getFileName.apply(data);
@@ -142,14 +159,10 @@ public class FileLoader<T extends SerializedDataBaseWithId> {
 				if (!fileHashes.containsKey(parentAndFileName) || hash != fileHashes.getInt(parentAndFileName)) {
 					createDirectory(path.resolve(parentFolderName));
 
-					try (final MessagePacker messagePacker = MessagePack.newDefaultPacker(Files.newOutputStream(path.resolve(parentAndFileName), StandardOpenOption.CREATE))) {
-						packMessage(messagePacker, data, useReducedHash);
-					} catch (Exception e) {
-						log.error("Failed to write file {}", parentAndFileName, e);
+					if (writeFileAtomically(data, parentAndFileName, useReducedHash)) {
+						fileHashes.put(parentAndFileName, hash);
+						filesWritten++;
 					}
-
-					fileHashes.put(parentAndFileName, hash);
-					filesWritten++;
 				}
 
 				checkFilesToDelete.get(getParentInt(fileName)).remove(parentAndFileName);
@@ -157,6 +170,48 @@ public class FileLoader<T extends SerializedDataBaseWithId> {
 		}
 
 		return filesWritten;
+	}
+
+	/**
+	 * Serialise {@code data} to {@code parentAndFileName} through a sibling temporary file that
+	 * replaces the target in one move. The previous direct write opened the target with only
+	 * {@code CREATE} (a shorter payload left the old tail behind) and a crash or power loss mid-write
+	 * left a truncated, unreadable entity file behind.
+	 *
+	 * @return whether the file was written and moved into place
+	 */
+	private boolean writeFileAtomically(T data, String parentAndFileName, boolean useReducedHash) {
+		final Path targetPath = path.resolve(parentAndFileName);
+		final Path tempPath = path.resolve(parentAndFileName + TEMP_FILE_SUFFIX);
+		try (final MessagePacker messagePacker = MessagePack.newDefaultPacker(Files.newOutputStream(tempPath, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE))) {
+			packMessage(messagePacker, data, useReducedHash);
+		} catch (Exception e) {
+			log.error("Failed to write file {}", parentAndFileName, e);
+			deleteQuietly(tempPath);
+			return false;
+		}
+
+		try {
+			try {
+				Files.move(tempPath, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				// Some filesystems cannot rename atomically; a plain replace is still far better than an in-place write.
+				Files.move(tempPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+			}
+			return true;
+		} catch (Exception e) {
+			log.error("Failed to move the written file into place: {}", parentAndFileName, e);
+			deleteQuietly(tempPath);
+			return false;
+		}
+	}
+
+	private static void deleteQuietly(Path filePath) {
+		try {
+			Files.deleteIfExists(filePath);
+		} catch (Exception e) {
+			log.error("Failed to delete temporary file {}", filePath, e);
+		}
 	}
 
 	@Nullable

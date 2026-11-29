@@ -18,6 +18,8 @@ import org.mtr.core.integration.Response;
 import org.mtr.core.serializer.JsonReader;
 import org.mtr.core.simulation.Simulator;
 
+import java.io.IOException;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.function.Consumer;
@@ -52,7 +54,7 @@ public abstract class ServletBase extends HttpServlet {
 		try {
 			asyncContext = httpServletRequest.startAsync();
 			asyncContext.setTimeout(0);
-			final JsonElement jsonElement = JsonParser.parseReader(httpServletRequest.getReader());
+			final JsonElement jsonElement = JsonParser.parseString(readBoundedBody(httpServletRequest));
 			final JsonReader jsonReader = new JsonReader(jsonElement.isJsonNull() ? new JsonObject() : jsonElement);
 
 			if (tryGetParameter(httpServletRequest, "dimensions").equals("all")) {
@@ -75,7 +77,7 @@ public abstract class ServletBase extends HttpServlet {
 			}
 		} catch (Exception e) {
 			log.error("Failed to handle servlet request to {}", httpServletRequest.getRequestURI(), e);
-			final HttpResponseStatus httpResponseStatus = e instanceof JsonParseException ? HttpResponseStatus.BAD_REQUEST : HttpResponseStatus.INTERNAL_SERVER_ERROR;
+			final HttpResponseStatus httpResponseStatus = e instanceof JsonParseException || e instanceof RequestBodyTooLargeException ? HttpResponseStatus.BAD_REQUEST : HttpResponseStatus.INTERNAL_SERVER_ERROR;
 			if (asyncContext != null) {
 				buildResponseObject(httpServletResponse, asyncContext, null, httpResponseStatus, "Servlet Exception");
 			} else {
@@ -123,11 +125,53 @@ public abstract class ServletBase extends HttpServlet {
 			}
 		});
 
-		simulator.run(() -> getContent(endpoint, data, parameters, jsonReader, simulator, (@Nullable JsonObject jsonObject) -> {
-			if (httpServletResponse != null && asyncContext != null) {
-				buildResponseObject(httpServletResponse, asyncContext, jsonObject, jsonObject == null ? HttpResponseStatus.NOT_FOUND : HttpResponseStatus.OK, endpoint, data);
+		simulator.run(() -> {
+			final boolean[] sent = {false};
+			try {
+				getContent(endpoint, data, parameters, jsonReader, simulator, (@Nullable JsonObject jsonObject) -> {
+					sent[0] = true;
+					if (httpServletResponse != null && asyncContext != null) {
+						buildResponseObject(httpServletResponse, asyncContext, jsonObject, jsonObject == null ? HttpResponseStatus.NOT_FOUND : HttpResponseStatus.OK, endpoint, data);
+					}
+				});
+			} catch (Throwable t) {
+				// A throwing handler used to leave the async request open forever (the context never
+				// completed and its timeout is 0) and, through the queue drain, drop every message
+				// queued behind it. Answer with a 500 instead.
+				log.error("Failed to handle servlet request to {}/{}", endpoint, data, t);
+				if (!sent[0] && httpServletResponse != null && asyncContext != null) {
+					buildResponseObject(httpServletResponse, asyncContext, null, HttpResponseStatus.INTERNAL_SERVER_ERROR, "Servlet Exception", endpoint, data);
+				}
 			}
-		}));
+		});
+	}
+
+	/**
+	 * Maximum accepted request body, in characters. The dashboard and the APIs post small JSON
+	 * documents; an unbounded reader let any client exhaust the simulator's memory.
+	 */
+	private static final int MAX_BODY_CHARS = 4 * 1024 * 1024;
+
+	private static String readBoundedBody(HttpServletRequest httpServletRequest) throws IOException {
+		final char[] buffer = new char[8192];
+		final StringBuilder stringBuilder = new StringBuilder();
+		try (Reader reader = httpServletRequest.getReader()) {
+			int read;
+			while ((read = reader.read(buffer)) >= 0) {
+				if (stringBuilder.length() + read > MAX_BODY_CHARS) {
+					throw new RequestBodyTooLargeException();
+				}
+				stringBuilder.append(buffer, 0, read);
+			}
+		}
+		return stringBuilder.toString();
+	}
+
+	private static final class RequestBodyTooLargeException extends IOException {
+
+		private RequestBodyTooLargeException() {
+			super("Request body exceeds " + MAX_BODY_CHARS + " characters");
+		}
 	}
 
 	/**

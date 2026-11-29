@@ -37,7 +37,8 @@ public final class MessageQueue<T> {
 
 	/**
 	 * Drain every queued element on the calling thread, feeding each into {@code callback} in
-	 * arrival order. Returns once the queue is empty.
+	 * arrival order. Returns once the queue is empty. A throwing element is logged and skipped so
+	 * one bad message cannot abort the drain (and with it every message queued behind it).
 	 */
 	public void process(Consumer<T> callback) {
 		while (true) {
@@ -45,7 +46,11 @@ public final class MessageQueue<T> {
 			if (object == null) {
 				break;
 			} else {
-				callback.accept(object);
+				try {
+					callback.accept(object);
+				} catch (Throwable t) {
+					log.error("Dropping a queued message whose processing failed ({})", object.getClass().getName(), t);
+				}
 			}
 		}
 	}
