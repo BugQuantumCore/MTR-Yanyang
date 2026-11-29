@@ -25,6 +25,7 @@ import org.mtr.core.tool.Vector;
 import org.mtr.data.IGui;
 import org.mtr.item.ItemDriverKey;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntObjectImmutablePair;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
@@ -42,7 +43,13 @@ import java.util.stream.Collectors;
 
 public final class RenderVehicles {
 
-        public static final ObjectArrayList<RidingPlayerInterpolation> RIDING_PLAYER_INTERPOLATIONS = new ObjectArrayList<>();
+        /**
+         * Render-side interpolation state per riding player / AI passenger, keyed by UUID for O(1)
+         * lookup. This used to be a linear list scanned once per rendered rider per frame
+         * (quadratic with a busy station) and never pruned; it is now a map pruned whenever the
+         * dynamic vehicle snapshot arrives (see PacketUpdateDynamicData).
+         */
+        public static final Object2ObjectOpenHashMap<UUID, RidingPlayerInterpolation> RIDING_PLAYER_INTERPOLATIONS = new Object2ObjectOpenHashMap<>();
 
         /**
          * Collision boxes are dimension-keyed, but a same-dimension rejoin would otherwise
@@ -117,7 +124,15 @@ public final class RenderVehicles {
                                 offsetVector = null;
                                 offsetRotation = null;
                         } else {
-                                ridingCarNumber = ridingVehicleCarNumberAndOffset.leftInt();
+                                final int ridingCarNumberRaw = ridingVehicleCarNumberAndOffset.leftInt();
+                                if (ridingCarNumberRaw < 0 || ridingCarNumberRaw >= vehiclePropertiesList.size()) {
+                                        // The riding car index no longer exists on this vehicle (the
+                                        // consist shrank after a server update, or the player walked
+                                        // through the last car's gangway). Indexing the list used to
+                                        // throw IndexOutOfBoundsException on the render thread.
+                                        return;
+                                }
+                                ridingCarNumber = ridingCarNumberRaw;
                                 ridingCarPositionAndRotation = vehiclePropertiesList.get(ridingCarNumber).right().right();
                                 offsetVector = ridingVehicleCarNumberAndOffset.right().left();
                                 final Double tempOffsetRotation = ridingVehicleCarNumberAndOffset.right().right();
@@ -637,38 +652,36 @@ public final class RenderVehicles {
         public static void renderPlayer(Player playerEntity, @Nullable Passenger aiPassenger, int ridingCar, double minZ, double maxZ, Vec3 playerOffsetVector, double additionalRotation, double oscillationAmount, @Nullable Vec3 offsetVector, @Nullable Double offsetRotation, PositionAndRotation playerCarPositionAndRotation, @Nullable PositionAndRotation ridingCarPositionAndRotation, Vec3 cameraShakeOffset) {
                 Vector interpolatedPosition = null;
 
-                for (final RidingPlayerInterpolation ridingPlayerInterpolation : RIDING_PLAYER_INTERPOLATIONS) {
-                        if (ridingPlayerInterpolation.uuid.equals(playerEntity.getUUID())) {
-                                // Interpolate movement
-                                if (ridingCar >= 0 && ridingPlayerInterpolation.ridingCar == ridingCar) {
-                                        ridingPlayerInterpolation.interpolationX.setValue(playerOffsetVector.x, ridingPlayerInterpolation.previousX != playerOffsetVector.x);
-                                        ridingPlayerInterpolation.interpolationY.setValue(playerOffsetVector.y, ridingPlayerInterpolation.previousY != playerOffsetVector.y);
-                                        ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, ridingPlayerInterpolation.previousZ != playerOffsetVector.z);
+                RidingPlayerInterpolation ridingPlayerInterpolation = RIDING_PLAYER_INTERPOLATIONS.get(playerEntity.getUUID());
+                if (ridingPlayerInterpolation != null) {
+                        // Interpolate movement
+                        if (ridingCar >= 0 && ridingPlayerInterpolation.ridingCar == ridingCar) {
+                                ridingPlayerInterpolation.interpolationX.setValue(playerOffsetVector.x, ridingPlayerInterpolation.previousX != playerOffsetVector.x);
+                                ridingPlayerInterpolation.interpolationY.setValue(playerOffsetVector.y, ridingPlayerInterpolation.previousY != playerOffsetVector.y);
+                                ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, ridingPlayerInterpolation.previousZ != playerOffsetVector.z);
+                        } else {
+                                ridingPlayerInterpolation.interpolationX.setValueDirect(playerOffsetVector.x);
+                                ridingPlayerInterpolation.interpolationY.setValueDirect(playerOffsetVector.y);
+                                if (ridingCar >= 0) {
+                                        // Entity came from a gangway
+                                        ridingPlayerInterpolation.interpolationZ.setValueDirect(ridingCar > ridingPlayerInterpolation.ridingCar ? minZ : maxZ);
+                                        ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, true);
                                 } else {
-                                        ridingPlayerInterpolation.interpolationX.setValueDirect(playerOffsetVector.x);
-                                        ridingPlayerInterpolation.interpolationY.setValueDirect(playerOffsetVector.y);
-                                        if (ridingCar >= 0) {
-                                                // Entity came from a gangway
-                                                ridingPlayerInterpolation.interpolationZ.setValueDirect(ridingCar > ridingPlayerInterpolation.ridingCar ? minZ : maxZ);
-                                                ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, true);
-                                        } else {
-                                                ridingPlayerInterpolation.interpolationZ.setValueDirect(playerOffsetVector.z);
-                                        }
+                                        ridingPlayerInterpolation.interpolationZ.setValueDirect(playerOffsetVector.z);
                                 }
-                                ridingPlayerInterpolation.ridingCar = ridingCar;
-                                ridingPlayerInterpolation.previousX = playerOffsetVector.x;
-                                ridingPlayerInterpolation.previousY = playerOffsetVector.y;
-                                ridingPlayerInterpolation.previousZ = playerOffsetVector.z;
-                                interpolatedPosition = new Vector(ridingPlayerInterpolation.interpolationX.getValue(), ridingPlayerInterpolation.interpolationY.getValue(), ridingPlayerInterpolation.interpolationZ.getValue());
-                                break;
                         }
+                        ridingPlayerInterpolation.ridingCar = ridingCar;
+                        ridingPlayerInterpolation.previousX = playerOffsetVector.x;
+                        ridingPlayerInterpolation.previousY = playerOffsetVector.y;
+                        ridingPlayerInterpolation.previousZ = playerOffsetVector.z;
+                        interpolatedPosition = new Vector(ridingPlayerInterpolation.interpolationX.getValue(), ridingPlayerInterpolation.interpolationY.getValue(), ridingPlayerInterpolation.interpolationZ.getValue());
                 }
 
                 if (interpolatedPosition == null) {
                         // If the player is not found in RIDING_PLAYER_INTERPOLATIONS
                         interpolatedPosition = new Vector(playerOffsetVector.x, playerOffsetVector.y, playerOffsetVector.z);
-                        final RidingPlayerInterpolation ridingPlayerInterpolation = new RidingPlayerInterpolation(playerEntity.getUUID());
-                        RIDING_PLAYER_INTERPOLATIONS.add(ridingPlayerInterpolation);
+                        ridingPlayerInterpolation = new RidingPlayerInterpolation(playerEntity.getUUID());
+                        RIDING_PLAYER_INTERPOLATIONS.put(playerEntity.getUUID(), ridingPlayerInterpolation);
                         ridingPlayerInterpolation.interpolationX.setValueDirect(playerOffsetVector.x);
                         ridingPlayerInterpolation.interpolationY.setValueDirect(playerOffsetVector.y);
                         ridingPlayerInterpolation.interpolationZ.setValueDirect(playerOffsetVector.z);
@@ -716,21 +729,26 @@ public final class RenderVehicles {
                         // Render player
                         MainRenderer.scheduleRender(QueuedRenderLayer.INTERIOR, (matrixStack, vertexConsumer, offset) -> {
                                 storedMatrixTransformations.transform(matrixStack, offset);
-                                Drawing.rotateXDegrees(matrixStack, 180);
-                                Drawing.rotateYRadians(matrixStack, (float) (Math.PI + additionalRotation));
-                                if (aiPassenger == null) {
+                                try {
+                                        Drawing.rotateXDegrees(matrixStack, 180);
+                                        Drawing.rotateYRadians(matrixStack, (float) (Math.PI + additionalRotation));
+                                        if (aiPassenger == null) {
 //? if >= 1.21.4 {
-                                        minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                                minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
 //? } else {
-                                        /*minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                                /*minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
 //
 *///? }
-                                } else {
-                                        // AI standee: same expected matrix state, rendered through the model
-                                        // renderer with the phone-possible standing pose.
-                                        PassengerModelRenderer.renderPassenger(clientLevel, aiPassenger, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                        } else {
+                                                // AI standee: same expected matrix state, rendered through the model
+                                                // renderer with the phone-possible standing pose.
+                                                PassengerModelRenderer.renderPassenger(clientLevel, aiPassenger, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                        }
+                                } finally {
+                                        // The entity dispatcher may throw (broken player model, missing skin
+                                        // part); the pose pushed by transform() must still be popped.
+                                        matrixStack.popPose();
                                 }
-                                matrixStack.popPose();
                         });
                 }
         }

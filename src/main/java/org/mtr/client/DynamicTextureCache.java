@@ -381,7 +381,10 @@ public class DynamicTextureCache implements IGui {
                                                 resourceRegistryQueue.offer(() -> registerResource(key, requestEpoch, nativeImage));
                                         }
                                 }
-                        } catch (Exception e) {
+                        } catch (Throwable e) {
+                                // Throwable, not Exception: an Error (OOM while rasterising a huge
+                                // sign, a linker error) used to leave the key stuck in
+                                // generatingResources forever, so that texture never regenerated.
                                 MTR.LOGGER.error("Failed to generate dynamic texture {}", key, e);
                                 resourceRegistryQueue.offer(() -> {
                                         if (requestEpoch == resourceEpoch) {

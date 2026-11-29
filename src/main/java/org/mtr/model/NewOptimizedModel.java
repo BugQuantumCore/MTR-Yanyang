@@ -7,10 +7,11 @@ import net.minecraft.client.renderer.RenderType;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
+import org.mtr.MTR;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.nativeobj.NativeModel;
 
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -183,8 +184,23 @@ public final class NewOptimizedModel {
          */
         public void renderCaptured(RenderType layer, Consumer<VertexConsumer> instances) {
                 final BufferBuilder builder = Tesselator.getInstance().begin(drawMode, DefaultVertexFormat.NEW_ENTITY);
-                instances.accept(builder);
-                final MeshData mesh = builder.build();
+                final MeshData mesh;
+                try {
+                        instances.accept(builder);
+                        mesh = builder.build();
+                } catch (Throwable t) {
+                        // A throwing emitter used to leave the shared Tesselator in its
+                        // "building" state: every later begin() on it then failed, taking
+                        // down PIDS, text and every other immediate-mode draw for the rest of
+                        // the session. Finalise (discard) the half-written build instead.
+                        try {
+                                builder.build();
+                        } catch (RuntimeException ignored) {
+                                // already reset by the failed build
+                        }
+                        MTR.LOGGER.error("Failed to capture model vertices for texture [{}]", texture, t);
+                        return;
+                }
                 if (mesh != null) {
                         layer.draw(mesh);
                 }
@@ -224,13 +240,20 @@ public final class NewOptimizedModel {
          * register fresh buffers.
          */
         public static void releaseAll() {
+                final ObjectArrayList<NewOptimizedModel> models;
                 synchronized (LIVE_GL_MODELS) {
-                        final Iterator<NewOptimizedModel> iterator = LIVE_GL_MODELS.iterator();
-                        while (iterator.hasNext()) {
-                                final NewOptimizedModel model = iterator.next();
-                                iterator.remove();
-                                if (model.vertexBuffer != null) {
+                        models = new ObjectArrayList<>(LIVE_GL_MODELS);
+                        LIVE_GL_MODELS.clear();
+                }
+                // Close outside the registry lock, one failure at a time: a single GL error
+                // used to abort the loop and leak every remaining VAO/VBO of the old set.
+                for (int i = 0; i < models.size(); i++) {
+                        final NewOptimizedModel model = models.get(i);
+                        if (model.vertexBuffer != null) {
+                                try {
                                         model.vertexBuffer.close();
+                                } catch (Throwable t) {
+                                        MTR.LOGGER.warn("Failed to close a vertex buffer during resource reload", t);
                                 }
                         }
                 }

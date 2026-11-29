@@ -32,6 +32,7 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMa
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectImmutableList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
 import org.mtr.model.ModelLift1;
 import org.mtr.registry.Items;
@@ -181,13 +182,16 @@ public class RenderLifts implements IGui {
                                 // Render the lift car model, ported from the YanYang 4.0.5 ModelLift1.
                                 // The model is parameterised by the lift dimensions, so it is cached per lift id
                                 // and rebuilt only when the customisation changes.
-                                getLiftModel(lift).render(
-                                                storedMatrixTransformations,
-                                                getLiftResource(lift.getStyle()).getTexture(),
-                                                absolutePositionAndRotation.light,
-                                                doorway1Open ? lift.getDoorValue() / LIFT_DOOR_VALUE : 0,
-                                                doorway2Open ? lift.getDoorValue() / LIFT_DOOR_VALUE : 0
-                                );
+                                final LiftResource liftResource = getLiftResource(lift.getStyle());
+                                if (liftResource != null) {
+                                        getLiftModel(lift).render(
+                                                        storedMatrixTransformations,
+                                                        liftResource.getTexture(),
+                                                        absolutePositionAndRotation.light,
+                                                        doorway1Open ? lift.getDoorValue() / LIFT_DOOR_VALUE : 0,
+                                                        doorway2Open ? lift.getDoorValue() / LIFT_DOOR_VALUE : 0
+                                        );
+                                }
 
                                 // Render the display inside the lift
                                 for (int i = 0; i < (lift.getIsDoubleSided() ? 2 : 1); i++) {
@@ -222,7 +226,19 @@ public class RenderLifts implements IGui {
         }
 
         public static void renderLiftDisplay(StoredMatrixTransformations storedMatrixTransformations, ClientLevel world, Lift lift, float width, float height) {
-                final ObjectObjectImmutablePair<LiftDirection, ObjectObjectImmutablePair<String, String>> liftDetails = getLiftDetails(world, lift, MTR.positionToBlockPos(lift.getCurrentFloor().getPosition()));
+                // A lift with no current floor (empty / out-of-sync floor list) has no floor
+                // position to sample; fall back to its first floor, then to an arbitrary
+                // position whose block entity lookup simply misses.
+                final LiftFloor currentFloor = lift.getCurrentFloor();
+                final BlockPos displayPos;
+                if (currentFloor != null) {
+                        displayPos = MTR.positionToBlockPos(currentFloor.getPosition());
+                } else {
+                        final ObjectArrayList<LiftFloor> floors = new ObjectArrayList<>();
+                        lift.iterateFloors(floors::add);
+                        displayPos = floors.isEmpty() ? BlockPos.ZERO : MTR.positionToBlockPos(floors.getFirst().getPosition());
+                }
+                final ObjectObjectImmutablePair<LiftDirection, ObjectObjectImmutablePair<String, String>> liftDetails = getLiftDetails(world, lift, displayPos);
                 final LiftDirection liftDirection = liftDetails.left();
 
                 MainRenderer.scheduleTextRender((matrixStack, offset) -> {
@@ -254,7 +270,9 @@ public class RenderLifts implements IGui {
         }
 
         public static ObjectObjectImmutablePair<LiftDirection, ObjectObjectImmutablePair<String, String>> getLiftDetails(ClientLevel world, Lift lift, BlockPos blockPos) {
-                final LiftFloor liftFloor = lift.getCurrentFloor();
+                // A lift whose floor list is empty (or out of sync on the client) has no current
+                // floor; dereferencing it used to crash the lift renderer.
+                final @Nullable LiftFloor liftFloor = lift.getCurrentFloor();
                 final BlockEntity floorEntity = world.getBlockEntity(blockPos);
                 final String floorNumber;
                 final String floorDescription;
@@ -262,14 +280,23 @@ public class RenderLifts implements IGui {
                 if (floorEntity instanceof BlockLiftTrackFloor.LiftTrackFloorBlockEntity liftTrackFloorBlockEntity) {
                         floorNumber = liftTrackFloorBlockEntity.getFloorNumber();
                         floorDescription = liftTrackFloorBlockEntity.getFloorDescription();
-                } else {
+                } else if (liftFloor != null) {
                         floorNumber = liftFloor.getNumber();
                         floorDescription = liftFloor.getDescription();
+                } else {
+                        floorNumber = "";
+                        floorDescription = "";
                 }
 
                 return new ObjectObjectImmutablePair<>(lift.getDirection(), new ObjectObjectImmutablePair<>(floorNumber, floorDescription));
         }
 
+        /**
+         * @return the lift resource for the given style id, the first registered lift as a
+         *         fallback, or {@code null} when no lift resource is loaded at all (so the
+         *         caller can skip the model instead of crashing on an empty list)
+         */
+        @Nullable
         public static LiftResource getLiftResource(@Nullable String liftId) {
                 final LiftResource liftResource;
 
@@ -281,7 +308,11 @@ public class RenderLifts implements IGui {
                         liftResource = tempLiftResource[0];
                 }
 
-                return liftResource == null ? CustomResourceLoader.getLifts().getFirst() : liftResource;
+                if (liftResource != null) {
+                        return liftResource;
+                }
+                final ObjectImmutableList<LiftResource> lifts = CustomResourceLoader.getLifts();
+                return lifts.isEmpty() ? null : lifts.getFirst();
         }
 
         /**

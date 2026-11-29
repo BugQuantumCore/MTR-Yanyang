@@ -63,7 +63,7 @@ public final class PacketUpdateDynamicData extends PacketRequestResponseBase {
                         if (hasUpdate1) {
                                 MTRClient.HIDDEN_PLAYERS.clear();
                                 minecraftClientData.vehicles.forEach(vehicle -> vehicle.vehicleExtraData.iterateRidingEntities(vehicleRidingEntity -> MTRClient.HIDDEN_PLAYERS.add(vehicleRidingEntity.uuid)));
-                                RenderVehicles.RIDING_PLAYER_INTERPOLATIONS.removeIf(ridingPlayerInterpolation -> !MTRClient.HIDDEN_PLAYERS.contains(ridingPlayerInterpolation.uuid));
+                                RenderVehicles.RIDING_PLAYER_INTERPOLATIONS.values().removeIf(ridingPlayerInterpolation -> !MTRClient.HIDDEN_PLAYERS.contains(ridingPlayerInterpolation.uuid));
                         }
                         // Vehicle, lift and passenger snapshots never change the rail graph or stations;
                         // only refresh the dynamic wrappers instead of the full sync.

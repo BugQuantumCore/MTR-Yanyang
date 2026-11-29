@@ -49,6 +49,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.management.ManagementFactory;
 import java.net.HttpURLConnection;
+import java.net.URLConnection;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -91,6 +92,8 @@ public final class MTR {
         public static final RequestHelper REQUEST_HELPER = new RequestHelper();
 
         private static final int MILLIS_PER_MC_DAY = SECONDS_PER_MC_HOUR * Utilities.MILLIS_PER_SECOND * Utilities.HOURS_PER_DAY;
+        /** Connect / read bound for the auxiliary HTTP helper, so a stalled host can never park a thread forever. */
+        private static final int HTTP_TIMEOUT_MILLIS = 10_000;
         private static final Object2ObjectArrayMap<ServerLevel, RailActionModule> RAIL_ACTION_MODULES = new Object2ObjectArrayMap<>();
         private static final ObjectArrayList<String> WORLD_ID_LIST = new ObjectArrayList<>();
         private static final Object2ObjectAVLTreeMap<UUID, Runnable> RIDING_PLAYERS = new Object2ObjectAVLTreeMap<>();
@@ -356,7 +359,17 @@ public final class MTR {
 
         public static void openConnectionSafe(String url, Consumer<InputStream> callback, String... requestProperties) {
                 try {
-                        final HttpURLConnection connection = (HttpURLConnection) new java.net.URI(url).toURL().openConnection();
+                        final URLConnection urlConnection = new java.net.URI(url).toURL().openConnection();
+                        // Only HTTP(S) endpoints expose the request-property API; anything else (a jar:
+                        // or file: URL) used to fail with a ClassCastException after the cast.
+                        if (!(urlConnection instanceof HttpURLConnection connection)) {
+                                MTR.LOGGER.error("Unsupported URL scheme for openConnectionSafe: {}", url);
+                                return;
+                        }
+                        // Bound the request: without timeouts a stalled host parked the calling
+                        // executor thread (and its callback) forever.
+                        connection.setConnectTimeout(HTTP_TIMEOUT_MILLIS);
+                        connection.setReadTimeout(HTTP_TIMEOUT_MILLIS);
                         connection.setUseCaches(false);
 
                         for (int i = 0; i < requestProperties.length / 2; i++) {

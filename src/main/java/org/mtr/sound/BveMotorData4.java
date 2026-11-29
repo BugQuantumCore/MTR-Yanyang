@@ -2,6 +2,7 @@ package org.mtr.sound;
 
 import net.minecraft.resources.ResourceLocation;
 import org.apache.commons.lang3.StringUtils;
+import org.mtr.MTR;
 
 import java.util.ArrayList;
 import java.util.Locale;
@@ -33,13 +34,19 @@ public final class BveMotorData4 extends BveMotorDataBase { // 4 for BVE4 and Op
 				case "motor_p2":
 				case "motor_b1":
 				case "motor_b2":
-					int listIndex = (section.charAt(6) == 'p' ? 0 : 2) + (section.charAt(7) == '1' ? 0 : 1);
-					String[] tokens = lineTrim.split(",");
-					channels[listIndex].soundIds.add(Integer.parseInt(tokens[0]));
-					channels[listIndex].pitches.add(Float.parseFloat(tokens[1]) / 100F);
-					channels[listIndex].volumes.add(Float.parseFloat(tokens[2]) / 128F);
-					channels[listIndex].maxSoundId = Math.max(channels[listIndex].maxSoundId, Integer.parseInt(tokens[0]));
-					channels[listIndex].maxEntryId++;
+					try {
+						int listIndex = (section.charAt(6) == 'p' ? 0 : 2) + (section.charAt(7) == '1' ? 0 : 1);
+						String[] tokens = lineTrim.split(",");
+						channels[listIndex].soundIds.add(Integer.parseInt(tokens[0]));
+						channels[listIndex].pitches.add(Float.parseFloat(tokens[1]) / 100F);
+						channels[listIndex].volumes.add(Float.parseFloat(tokens[2]) / 128F);
+						channels[listIndex].maxSoundId = Math.max(channels[listIndex].maxSoundId, Integer.parseInt(tokens[0]));
+						channels[listIndex].maxEntryId++;
+					} catch (Exception e) {
+						// A short or non-numeric motor row must not abort the whole
+						// sound configuration (and with it every vehicle of the pack).
+						MTR.LOGGER.warn("Skipping malformed line [{}] in BVE motor data [{}]", lineTrim, baseName, e);
+					}
 					break;
 			}
 		}
