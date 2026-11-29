@@ -10,7 +10,9 @@ import org.mtr.core.tool.Vector;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntObjectImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectImmutableList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.mtr.mapping.holder.*;
 import org.mtr.mapping.mapper.GraphicsHolder;
 import org.mtr.mapping.mapper.OptimizedRenderer;
@@ -36,6 +38,13 @@ public class RenderLifts implements IGui {
 	private static final ModelSmallCube MODEL_SMALL_CUBE = new ModelSmallCube(new Identifier("textures/block/redstone_block.png"));
 	private static final float LIFT_DOOR_VALUE = 0.75F;
 	private static final float LIFT_FLOOR_PADDING = 0.25F;
+
+	/**
+	 * Lift styles that were requested but are not registered, already reported to the log.
+	 * A style usually goes missing when an add-on that provides it (for example FangSu custom lifts)
+	 * fails to load its resources; each such failure is logged once so the root cause stays visible.
+	 */
+	private static final ObjectOpenHashSet<String> MISSING_LIFT_STYLES = new ObjectOpenHashSet<>();
 
 	public static void render(long millisElapsed, Vector3d cameraShakeOffset) {
 		final MinecraftClient minecraftClient = MinecraftClient.getInstance();
@@ -255,7 +264,34 @@ public class RenderLifts implements IGui {
 			liftResource = tempLiftResource[0];
 		}
 
-		return liftResource == null ? CustomResourceLoader.getLifts().get(0) : liftResource;
+		if (liftResource != null) {
+			return liftResource;
+		}
+
+		if (liftId != null && !liftId.isEmpty() && MISSING_LIFT_STYLES.add(liftId)) {
+			Init.LOGGER.warn("Lift style {} is not registered; rendering this lift with the default lift. If the style was provided by an add-on (for example FangSu custom lifts), check its resource loading earlier in the log.", liftId);
+		}
+
+		// An unset (null or empty) style keeps the legacy behavior of using the first registered
+		// lift, which lets resource packs provide a server-wide default look. A style that was
+		// explicitly configured but is no longer registered (for example when the add-on that
+		// provides it failed to load) falls back to the built-in default lift instead of an
+		// arbitrary pack's first lift, so the elevator keeps a deterministic vanilla look.
+		return liftId == null || liftId.isEmpty() ? getFirstLiftResource() : getDefaultLiftResource();
+	}
+
+	private static LiftResource getFirstLiftResource() {
+		return CustomResourceLoader.getLifts().get(0);
+	}
+
+	private static LiftResource getDefaultLiftResource() {
+		final ObjectImmutableList<LiftResource> lifts = CustomResourceLoader.getLifts();
+		for (final LiftResource lift : lifts) {
+			if (CustomResourceLoader.DEFAULT_LIFT_TRANSPARENT_ID.equals(lift.getId())) {
+				return lift;
+			}
+		}
+		return lifts.get(0);
 	}
 
 	private static PositionAndRotation getLiftPositionAndRotation(ClientWorld clientWorld, Lift lift) {

@@ -31,6 +31,14 @@ import java.util.stream.Collectors;
 
 public class RenderVehicles implements IGui {
 
+	/**
+	 * The identifier used to queue the riding-player render callback on the interior layer. The layer's
+	 * texture is never sampled (the player is drawn through the vanilla entity renderer with its own
+	 * buffers), but it still gets bound when the empty layer is flushed, so it must reference a real
+	 * texture instead of the untextured "minecraft:" placeholder that logs a Corrupt PNG load failure.
+	 */
+	private static final Identifier PLAYER_RENDER_LAYER_TEXTURE = new Identifier(Init.MOD_ID, "textures/block/white.png");
+
 	public static final ObjectArrayList<RidingPlayerInterpolation> RIDING_PLAYER_INTERPOLATIONS = new ObjectArrayList<>();
 
 	public static void render(long millisElapsed, Vector3d cameraShakeOffset) {
@@ -490,7 +498,7 @@ public class RenderVehicles implements IGui {
 		final StoredMatrixTransformations storedMatrixTransformations = getStoredMatrixTransformations(offsetVector == null, playerRenderingPositionAndRotation, 0);
 
 		// Render player
-		MainRenderer.scheduleRender(QueuedRenderLayer.INTERIOR, (graphicsHolder, offset) -> {
+		MainRenderer.scheduleRender(PLAYER_RENDER_LAYER_TEXTURE, false, QueuedRenderLayer.INTERIOR, (graphicsHolder, offset) -> {
 			storedMatrixTransformations.transform(graphicsHolder, offset);
 			graphicsHolder.rotateXDegrees(180);
 			graphicsHolder.rotateYDegrees(180);
