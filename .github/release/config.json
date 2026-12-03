@@ -1,8 +1,8 @@
 {
-  "run_id": "45980894990",
-  "source_sha": "bc2190086ec4c58f135f8c2b22caaf6fd2888fcb",
-  "tag": "4.1.0-beta-2.yanyang.20",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.20 — 轨道模型渲染错乱修复",
+  "run_id": "47228127818",
+  "source_sha": "4a85f766a04df29b3da98f062a256e2f4c15f279",
+  "tag": "4.1.0-beta-2.yanyang.21",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.21 — 纯 OpenGL 帧率回归修复、渲染开销削减与稳定性审计",
   "notes_file": "notes.md",
   "prerelease": false
 }
