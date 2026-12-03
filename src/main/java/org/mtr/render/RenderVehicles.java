@@ -46,7 +46,8 @@ public final class RenderVehicles {
         /**
          * Render-side interpolation state per riding player / AI passenger, keyed by UUID for
          * O(1) lookup: the previous linear list was scanned once per rendered rider per frame
-         * (quadratic with a busy platform crowd) and only pruned on dynamic data updates.
+         * (quadratic with a busy platform crowd) and never pruned — it is now a map, pruned
+         * whenever the dynamic vehicle snapshot arrives (see PacketUpdateDynamicData).
          */
         public static final Object2ObjectOpenHashMap<UUID, RidingPlayerInterpolation> RIDING_PLAYER_INTERPOLATIONS = new Object2ObjectOpenHashMap<>();
 
@@ -159,8 +160,8 @@ public final class RenderVehicles {
                                 if (ridingCarNumberRaw < 0 || ridingCarNumberRaw >= vehiclePropertiesList.size()) {
                                         // The riding car index no longer exists on this vehicle (the
                                         // consist shrank after a server update, or the player walked
-                                        // through the last car's gangway). Indexing the list throws
-                                        // IndexOutOfBoundsException on the render thread.
+                                        // through the last car's gangway). Indexing the list used to
+                                        // throw IndexOutOfBoundsException on the render thread.
                                         return;
                                 }
                                 ridingCarNumber = ridingCarNumberRaw;

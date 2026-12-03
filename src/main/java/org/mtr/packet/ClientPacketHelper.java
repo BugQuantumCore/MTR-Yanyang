@@ -50,23 +50,48 @@ public final class ClientPacketHelper {
 	}
 
 	public static void openDashboardScreen(TransportMode transportMode, PacketOpenDashboardScreen.ScreenType screenType, long id) {
+		// The requested id may not exist on the client yet (or any more) when the packet
+		// arrives; the screen constructors dereference it, so log and fall back to the
+		// dashboard instead of crashing with a NullPointerException.
 		switch (screenType) {
-			case STATION:
-				openScreen(new StationScreen(MinecraftClientData.getDashboardInstance().stationIdMap.get(id), null), screen -> screen instanceof StationScreen);
-				break;
-			case DEPOT:
-				openScreen(new DepotScreen(MinecraftClientData.getDashboardInstance().depotIdMap.get(id), new DashboardScreen(transportMode)), screen -> screen instanceof DepotScreen);
-				break;
-			case PLATFORM:
-				openScreen(new PlatformScreen(MinecraftClientData.getDashboardInstance().platformIdMap.get(id), new DashboardScreen(transportMode)), screen -> screen instanceof PlatformScreen);
-				break;
-			case SIDING:
-				openScreen(new SidingScreen(MinecraftClientData.getDashboardInstance().sidingIdMap.get(id), new DashboardScreen(transportMode)), screen -> screen instanceof SidingScreen);
-				break;
-			default:
-				openScreen(new DashboardScreen(transportMode), screen -> screen instanceof DashboardScreen);
-				break;
+			case STATION -> {
+				final Station station = MinecraftClientData.getDashboardInstance().stationIdMap.get(id);
+				if (station != null) {
+					openScreen(new StationScreen(station, null), screen -> screen instanceof StationScreen);
+				} else {
+					logUnknownDashboardId("station", id);
+				}
+			}
+			case DEPOT -> {
+				final Depot depot = MinecraftClientData.getDashboardInstance().depotIdMap.get(id);
+				if (depot != null) {
+					openScreen(new DepotScreen(depot, new DashboardScreen(transportMode)), screen -> screen instanceof DepotScreen);
+				} else {
+					logUnknownDashboardId("depot", id);
+				}
+			}
+			case PLATFORM -> {
+				final Platform platform = MinecraftClientData.getDashboardInstance().platformIdMap.get(id);
+				if (platform != null) {
+					openScreen(new PlatformScreen(platform, new DashboardScreen(transportMode)), screen -> screen instanceof PlatformScreen);
+				} else {
+					logUnknownDashboardId("platform", id);
+				}
+			}
+			case SIDING -> {
+				final Siding siding = MinecraftClientData.getDashboardInstance().sidingIdMap.get(id);
+				if (siding != null) {
+					openScreen(new SidingScreen(siding, new DashboardScreen(transportMode)), screen -> screen instanceof SidingScreen);
+				} else {
+					logUnknownDashboardId("siding", id);
+				}
+			}
+			default -> openScreen(new DashboardScreen(transportMode), screen -> screen instanceof DashboardScreen);
 		}
+	}
+
+	private static void logUnknownDashboardId(String type, long id) {
+		MTR.LOGGER.warn("Received a request to open a {} screen for an unknown id {}", type, id);
 	}
 
 	public static void openLiftCustomizationScreen(BlockPos blockPos) {

@@ -192,15 +192,26 @@ public class CustomResourceLoader {
                 SIGNS.addAll(0, defaultSigns);
                 defaultSigns.forEach(signResource -> SIGNS_CACHE.put(signResource.signId, signResource));
 
-                CustomResourcesConverter.convertRails(railResource -> {
-                        RAILS.add(railResource);
-                        RAILS_CACHE.put(railResource.getId(), railResource);
-                }, CustomResourceLoader::readResource);
+                try {
+                        CustomResourcesConverter.convertRails(railResource -> {
+                                RAILS.add(railResource);
+                                RAILS_CACHE.put(railResource.getId(), railResource);
+                        }, CustomResourceLoader::readResource);
+                } catch (Exception e) {
+                        // One malformed legacy rail file must not abort the whole reload — the
+                        // caches above were already cleared, so an exception here used to leave
+                        // the mod with half a resource set (or crash the F3+T / Beryl reload).
+                        MTR.LOGGER.error("Failed to convert rail resources — continuing with the rails loaded so far", e);
+                }
 
-                CustomResourcesConverter.convertObjects(objectResource -> {
-                        OBJECTS.add(objectResource);
-                        OBJECTS_CACHE.put(objectResource.getId(), objectResource);
-                }, CustomResourceLoader::readResource);
+                try {
+                        CustomResourcesConverter.convertObjects(objectResource -> {
+                                OBJECTS.add(objectResource);
+                                OBJECTS_CACHE.put(objectResource.getId(), objectResource);
+                        }, CustomResourceLoader::readResource);
+                } catch (Exception e) {
+                        MTR.LOGGER.error("Failed to convert object resources — continuing with the objects loaded so far", e);
+                }
 
                 VEHICLES.forEach((transportMode, vehicleResources) -> validateDataset("Vehicle", vehicleResources, VehicleResource::getId));
                 validateDataset("Sign", SIGNS, signResource -> signResource.signId);
@@ -236,8 +247,14 @@ public class CustomResourceLoader {
                 final int[] preloadedVehicleCount = {0};
                 VEHICLES.forEach((transportMode, vehicleResources) -> vehicleResources.forEach(vehicleResource -> {
                         if (vehicleResource.shouldPreload) {
-                                vehicleResource.getCachedVehicleResource(0, 0);
-                                preloadedVehicleCount[0]++;
+                                try {
+                                        vehicleResource.getCachedVehicleResource(0, 0);
+                                        preloadedVehicleCount[0]++;
+                                } catch (Exception e) {
+                                        // A model that fails to build must not abort the reload with every
+                                        // later vehicle still unbuilt; it simply renders nothing.
+                                        MTR.LOGGER.error("Failed to preload vehicle [{}]", vehicleResource.getId(), e);
+                                }
                         }
                 }));
 
@@ -249,8 +266,12 @@ public class CustomResourceLoader {
                 final int[] preloadedRailCount = {0};
                 RAILS.forEach(railResource -> {
                         if (railResource.shouldPreload) {
-                                railResource.preload();
-                                preloadedRailCount[0]++;
+                                try {
+                                        railResource.preload();
+                                        preloadedRailCount[0]++;
+                                } catch (Exception e) {
+                                        MTR.LOGGER.error("Failed to preload rail [{}]", railResource.getId(), e);
+                                }
                         }
                 });
 
@@ -262,8 +283,12 @@ public class CustomResourceLoader {
                 final int[] preloadedObjectCount = {0};
                 OBJECTS.forEach(objectResource -> {
                         if (objectResource.shouldPreload) {
-                                objectResource.preload();
-                                preloadedObjectCount[0]++;
+                                try {
+                                        objectResource.preload();
+                                        preloadedObjectCount[0]++;
+                                } catch (Exception e) {
+                                        MTR.LOGGER.error("Failed to preload object [{}]", objectResource.getId(), e);
+                                }
                         }
                 });
 

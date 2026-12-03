@@ -2,6 +2,7 @@ package org.mtr.sound;
 
 import net.minecraft.resources.ResourceLocation;
 import org.apache.commons.lang3.StringUtils;
+import org.mtr.MTR;
 
 import java.util.*;
 
@@ -65,16 +66,22 @@ public class BveMotorData5 extends BveMotorDataBase { // 5 for BVE5 and BVE6
 					continue;
 				}
 
-				while (data.size() < tokens.length - 1) {
-					data.add(new TreeMap<>());
-				}
-				float key = Float.parseFloat(tokens[0].trim());
-				for (int i = 1; i < tokens.length; ++i) {
-					final String tokenTrim = tokens[i].trim();
-					if (tokenTrim.isEmpty()) {
-						continue;
+				try {
+					while (data.size() < tokens.length - 1) {
+						data.add(new TreeMap<>());
 					}
-					data.get(i - 1).put(key, Float.parseFloat(tokenTrim));
+					float key = Float.parseFloat(tokens[0].trim());
+					for (int i = 1; i < tokens.length; ++i) {
+						final String tokenTrim = tokens[i].trim();
+						if (tokenTrim.isEmpty()) {
+							continue;
+						}
+						data.get(i - 1).put(key, Float.parseFloat(tokenTrim));
+					}
+				} catch (Exception e) {
+					// A non-numeric spline row must not abort the whole sound
+					// configuration (and with it every vehicle of the pack).
+					MTR.LOGGER.warn("Skipping malformed line [{}] in BVE motor spline data", lineTrim, e);
 				}
 			}
 		}

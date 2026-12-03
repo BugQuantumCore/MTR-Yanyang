@@ -16,6 +16,7 @@ import org.mtr.core.tool.Utilities;
 import org.mtr.font.FontRenderHelper;
 import org.mtr.font.FontRenderOptions;
 import org.mtr.generated.lang.TranslationProvider;
+import org.mtr.libraries.com.google.gson.JsonElement;
 import org.mtr.libraries.com.google.gson.JsonObject;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.*;
 import org.mtr.resource.VehicleResource;
@@ -27,6 +28,7 @@ import org.mtr.widget.ScrollableListWidget;
 
 import java.awt.*;
 import java.util.Comparator;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -349,10 +351,34 @@ public final class VehicleSelectorScreen extends ScreenBase {
 	private static String fetchWikipediaArticle(String wikipediaArticle) {
 		final String result = WIKIPEDIA_ARTICLES.get(wikipediaArticle);
 		if (result == null && WIKIPEDIA_ARTICLES.putIfAbsent(wikipediaArticle, "") == null) {
-			CompletableFuture.runAsync(() -> MTR.openConnectionSafeJson("https://en.wikipedia.org/w/api.php?format=json&action=query&prop=extracts&explaintext&exintro&titles=" + wikipediaArticle, jsonElement -> {
-				final JsonObject pagesObject = jsonElement.getAsJsonObject().getAsJsonObject("query").getAsJsonObject("pages");
-				pagesObject.entrySet().stream().findFirst().ifPresent(entry -> WIKIPEDIA_ARTICLES.put(wikipediaArticle, pagesObject.getAsJsonObject(entry.getKey()).get("extract").getAsString()));
-			}));
+			CompletableFuture.runAsync(() -> {
+				// The title travels as a query parameter; unescaped spaces / "&" / "#"
+				// in a vehicle name used to produce a malformed request.
+				final String encodedTitle;
+				try {
+					encodedTitle = java.net.URLEncoder.encode(wikipediaArticle, java.nio.charset.StandardCharsets.UTF_8);
+				} catch (Exception e) {
+					return;
+				}
+				MTR.openConnectionSafeJson("https://en.wikipedia.org/w/api.php?format=json&action=query&prop=extracts&explaintext&exintro&titles=" + encodedTitle, jsonElement -> {
+					// The API answers with a different shape on errors (rate limit,
+					// blocked title, maintenance) — never dereference it blindly.
+					if (jsonElement == null || !jsonElement.isJsonObject() || !jsonElement.getAsJsonObject().has("query")) {
+						return;
+					}
+					final JsonObject query = jsonElement.getAsJsonObject().getAsJsonObject("query");
+					if (!query.has("pages") || !query.get("pages").isJsonObject()) {
+						return;
+					}
+					final JsonObject pagesObject = query.getAsJsonObject("pages");
+					for (final Map.Entry<String, JsonElement> entry : pagesObject.entrySet()) {
+						if (entry.getValue().isJsonObject() && entry.getValue().getAsJsonObject().has("extract") && !entry.getValue().getAsJsonObject().get("extract").isJsonNull()) {
+							WIKIPEDIA_ARTICLES.put(wikipediaArticle, entry.getValue().getAsJsonObject().get("extract").getAsString());
+							break;
+						}
+					}
+				});
+			});
 		}
 		return result == null ? "" : result;
 	}

@@ -262,7 +262,16 @@ public class MainRenderer {
                 timerMillis += millisElapsed;
 
                 MinecraftClientData.getInstance().blockedRailIds.clear();
-                MinecraftClientData.getInstance().vehicles.forEach(vehicle -> vehicle.simulate(millisElapsed));
+                MinecraftClientData.getInstance().vehicles.forEach(vehicle -> {
+                        try {
+                                vehicle.simulate(millisElapsed);
+                        } catch (Throwable t) {
+                                // One vehicle with a broken path / schedule must not take the whole
+                                // client down every frame; the server keeps simulating it and the next
+                                // dynamic update usually repairs the client copy.
+                                logRenderFailure("vehicle-" + vehicle.getId(), t);
+                        }
+                });
                 MinecraftClientData.getInstance().lifts.forEach(lift -> {
                         lift.tick(millisElapsed);
                         if (VehicleRidingMovement.isRiding(lift.getId()) && VehicleRidingMovement.showShiftProgressBar()) {
@@ -305,15 +314,25 @@ public class MainRenderer {
                 }
 
                 final Vec3 cameraShakeOffset = clientPlayerEntity.position().subtract(offset);
-                RenderVehicles.render(millisElapsed, cameraShakeOffset);
-                RenderLifts.render(millisElapsed, cameraShakeOffset);
-                RenderRails.render(matrixStack, vertexConsumerProvider, offset);
-                RenderPassengers.render();
+                // Last line of defence per domain: an exception on the render thread is fatal
+                // for the whole client, so a failure in one renderer (vehicles, lifts, rails,
+                // passengers, models) is logged once and the frame continues without it. The
+                // scheduled draws drained below keep their own per-draw guard.
+                runGuarded("vehicles", () -> RenderVehicles.render(millisElapsed, cameraShakeOffset));
+                runGuarded("lifts", () -> RenderLifts.render(millisElapsed, cameraShakeOffset));
+                runGuarded("rails", () -> RenderRails.render(matrixStack, vertexConsumerProvider, offset));
+                runGuarded("passengers", RenderPassengers::render);
 
-                renderModel(matrixStack, MODEL_RENDERS, offset);
-                renderModel(matrixStack, MODEL_RENDERS_TRANSLUCENT, offset);
-                MODEL_RENDERS.clear();
-                MODEL_RENDERS_TRANSLUCENT.clear();
+                try {
+                        runGuarded("models-opaque", () -> renderModel(matrixStack, MODEL_RENDERS, offset));
+                } finally {
+                        MODEL_RENDERS.clear();
+                }
+                try {
+                        runGuarded("models-translucent", () -> renderModel(matrixStack, MODEL_RENDERS_TRANSLUCENT, offset));
+                } finally {
+                        MODEL_RENDERS_TRANSLUCENT.clear();
+                }
 
                 for (int i = 0; i < TOTAL_RENDER_STAGES; i++) {
                         final ObjectArrayList<Object2ObjectLinkedOpenHashMap<ResourceLocation, ObjectArrayList<ScheduledRender>>> rendersList = RENDERS.get(i);
@@ -362,7 +381,15 @@ public class MainRenderer {
                         }
                 }
 
-                CURRENT_TEXT_RENDERS.forEach(scheduledTextRender -> scheduledTextRender.accept(matrixStack, offset));
+                CURRENT_TEXT_RENDERS.forEach(scheduledTextRender -> {
+                        try {
+                                scheduledTextRender.accept(matrixStack, offset);
+                        } catch (Throwable t) {
+                                // One throwing text draw (PIDS / route map / sign) must not take
+                                // the rest of the frame — and the game — down with it.
+                                logRenderFailure("(text)", t);
+                        }
+                });
         }
 
         /**
@@ -537,8 +564,13 @@ public class MainRenderer {
          * (identifier, layer) is logged in full; repeats are silenced, and the set is
          * capped so a pathological pack cannot grow it without end.
          */
-        private static void logScheduledRenderFailure(@Nullable ResourceLocation identifier, QueuedRenderLayer queuedRenderLayer, Throwable t) {
+        private static void logScheduledRenderFailure(@Nullable ResourceLocation identifier, @Nullable QueuedRenderLayer queuedRenderLayer, Throwable t) {
                 final String key = (identifier == null || identifier.equals(EMPTY_IDENTIFIER) ? "(none)" : identifier.toString()) + "->" + queuedRenderLayer;
+                logRenderFailure(key, t);
+        }
+
+        /** Log-once variant of {@link #logScheduledRenderFailure} for draws without a (texture, layer) key. */
+        private static void logRenderFailure(String key, Throwable t) {
                 final boolean first;
                 synchronized (LOGGED_RENDER_FAILURES) {
                         first = LOGGED_RENDER_FAILURES.add(key);
@@ -549,6 +581,15 @@ public class MainRenderer {
                 }
                 if (first) {
                         MTR.LOGGER.warn("[{}] Scheduled draw failed; further failures of this draw are silenced", key, t);
+                }
+        }
+
+        /** Run one per-frame renderer; a throwable is logged once under {@code key} instead of killing the client. */
+        private static void runGuarded(String key, Runnable runnable) {
+                try {
+                        runnable.run();
+                } catch (Throwable t) {
+                        logRenderFailure(key, t);
                 }
         }
 
@@ -593,6 +634,7 @@ public class MainRenderer {
                 // Decided once per drain (the Beryl activity read is a reflective field lookup,
                 // and this used to be re-evaluated for every model × stage of the frame).
                 final boolean batchingBeneficial = isMultiInstanceBatchingBeneficial();
+                final boolean lightStagesNeedNewEntity = org.mtr.client.VulkanCompat.isVulkanModActive();
                 // Native Vulkan pipeline (protocol v2): models built through the exchange
                 // carry a native mesh; their draws are queued into the shared-memory frame
                 // slot as RAW pose matrices + the RAW packed lightmap int, and the C++ side
@@ -618,99 +660,126 @@ public class MainRenderer {
                         // changed since the last drain, before this frame's items land
                         org.mtr.nativeobj.NativeTextureManager.INSTANCE.flushDirty();
                 }
-                modelRenders.forEach((newOptimizedModel, modelsForRenderStage) -> modelsForRenderStage.forEach((renderStage, renderDetails) -> {
-                        final org.mtr.nativeobj.NativeModel nativeModel = newOptimizedModel.getNativeModel();
-                        if (nativeRecorder != null && nativeModel != null) {
-                                renderDetails.forEach(renderDetailsEntry -> {
-                                        renderDetailsEntry.left().transform(matrixStack, offset);
+                try {
+                        modelRenders.forEach((newOptimizedModel, modelsForRenderStage) -> modelsForRenderStage.forEach((renderStage, renderDetails) -> {
+                                try {
+                                        renderModelEntries(matrixStack, nativeRecorder, berylActive, batchingBeneficial, lightStagesNeedNewEntity, newOptimizedModel, renderStage, renderDetails, offset);
+                                } catch (Throwable t) {
+                                        // The direct VBO path and the native queue have no per-draw guard of
+                                        // their own; without this a single broken model (disposed buffer,
+                                        // failed texture bind, bad pose) would take the whole world render down.
+                                        logScheduledRenderFailure(newOptimizedModel.texture, stageToQueuedRenderLayer(renderStage, lightStagesNeedNewEntity), t);
+                                }
+                        }));
+                } finally {
+                        // Always flush (or drop) the queued native items so a failed drain never
+                        // leaks last frame's items into the next one.
+                        if (nativeRecorder != null) {
+                                nativeRecorder.submitAndClear();
+                        }
+                }
+        }
+
+        private static void renderModelEntries(PoseStack matrixStack, @Nullable org.mtr.nativeobj.NativeFrameRecorder nativeRecorder, boolean berylActive, boolean batchingBeneficial, boolean lightStagesNeedNewEntity, NewOptimizedModel newOptimizedModel, RenderStage renderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> renderDetails, Vec3 offset) {
+                final org.mtr.nativeobj.NativeModel nativeModel = newOptimizedModel.getNativeModel();
+                if (nativeRecorder != null && nativeModel != null) {
+                        renderDetails.forEach(renderDetailsEntry -> {
+                                renderDetailsEntry.left().transform(matrixStack, offset);
+                                try {
                                         nativeRecorder.queue(nativeModel, matrixStack.last().pose(), renderDetailsEntry.rightInt());
+                                } finally {
                                         matrixStack.popPose();
-                                });
-                                return;
-                        }
-                        final ResourceLocation texture = newOptimizedModel.texture;
-                        // The light stages must NOT go through the beacon-beam render type while
-                        // VulkanMod owns the GL. Every NewOptimizedModel buffer is uploaded in
-                        // DefaultVertexFormat.NEW_ENTITY (36-byte stride), but the vanilla beacon
-                        // beam render type — and therefore the VulkanMod-translated
-                        // rendertype_beacon_beam pipeline — is built on DefaultVertexFormat.BLOCK
-                        // (32-byte stride). OpenGL never notices (the VAO carries its own stride),
-                        // and the native wrvk pipeline never touches GL buffers — but under
-                        // Beryl, which does not redirect the beacon shader to any of its own
-                        // pipelines, the mismatch reaches the GPU: the pipeline advances the
-                        // vertex binding by 32 bytes per vertex through 36-byte vertices, so every
-                        // vertex after the first reads 4 bytes early — positions, colours and UVs
-                        // all smear across neighbours and the lamp / light-module parts render as
-                        // huge stretched black bands sweeping through the train. That is the
-                        // long-standing "train model rendering error" (see the yanyang.11
-                        // changelog). Both replacement layers are NEW_ENTITY — the format the
-                        // buffers are actually in — and Beryl's entity pipeline handles their
-                        // baked full-bright lightmap exactly like the other stages.
-                        final boolean lightStagesNeedNewEntity = org.mtr.client.VulkanCompat.isVulkanModActive();
-                        final RenderType renderLayer = switch (renderStage) {
-                                case LIGHT -> lightStagesNeedNewEntity ? MoreRenderLayers.getExterior(texture) : MoreRenderLayers.getLight(texture, false);
-                                case ALWAYS_ON_LIGHT -> lightStagesNeedNewEntity ? MoreRenderLayers.getExteriorTranslucent(texture) : MoreRenderLayers.getLight(texture, true);
-                                case INTERIOR -> MoreRenderLayers.getInterior(texture);
-                                case INTERIOR_TRANSLUCENT -> MoreRenderLayers.getInteriorTranslucent(texture);
-                                case EXTERIOR -> MoreRenderLayers.getExterior(texture);
-                        };
-                        if (newOptimizedModel.usesCapturedRendering()) {
-                                newOptimizedModel.renderCaptured(renderLayer, consumer -> renderDetails.forEach(renderDetailsEntry -> {
-                                        renderDetailsEntry.left().transform(matrixStack, offset);
+                                }
+                        });
+                        return;
+                }
+                final ResourceLocation texture = newOptimizedModel.texture;
+                // The light stages must NOT go through the beacon-beam render type while
+                // VulkanMod owns the GL. Every NewOptimizedModel buffer is uploaded in
+                // DefaultVertexFormat.NEW_ENTITY (36-byte stride), but the vanilla beacon
+                // beam render type — and therefore the VulkanMod-translated
+                // rendertype_beacon_beam pipeline — is built on DefaultVertexFormat.BLOCK
+                // (32-byte stride). OpenGL never notices (the VAO carries its own stride),
+                // and the native wrvk pipeline never touches GL buffers — but under
+                // Beryl, which does not redirect the beacon shader to any of its own
+                // pipelines, the mismatch reaches the GPU: the pipeline advances the
+                // vertex binding by 32 bytes per vertex through 36-byte vertices, so every
+                // vertex after the first reads 4 bytes early — positions, colours and UVs
+                // all smear across neighbours and the lamp / light-module parts render as
+                // huge stretched black bands sweeping through the train. That is the
+                // long-standing "train model rendering error" (see the yanyang.11
+                // changelog). Both replacement layers are NEW_ENTITY — the format the
+                // buffers are actually in — and Beryl's entity pipeline handles their
+                // baked full-bright lightmap exactly like the other stages.
+                final RenderType renderLayer = switch (renderStage) {
+                        case LIGHT -> lightStagesNeedNewEntity ? MoreRenderLayers.getExterior(texture) : MoreRenderLayers.getLight(texture, false);
+                        case ALWAYS_ON_LIGHT -> lightStagesNeedNewEntity ? MoreRenderLayers.getExteriorTranslucent(texture) : MoreRenderLayers.getLight(texture, true);
+                        case INTERIOR -> MoreRenderLayers.getInterior(texture);
+                        case INTERIOR_TRANSLUCENT -> MoreRenderLayers.getInteriorTranslucent(texture);
+                        case EXTERIOR -> MoreRenderLayers.getExterior(texture);
+                };
+                if (newOptimizedModel.usesCapturedRendering()) {
+                        newOptimizedModel.renderCaptured(renderLayer, consumer -> renderDetails.forEach(renderDetailsEntry -> {
+                                renderDetailsEntry.left().transform(matrixStack, offset);
+                                try {
+                                        newOptimizedModel.appendCaptured(consumer, matrixStack.last(), renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt()));
+                                } finally {
+                                        matrixStack.popPose();
+                                }
+                        }));
+                        return;
+                }
+                // Multi-instance batching: when the same small mesh is queued many
+                // times this frame (repeated rail segments, a part shared by every
+                // car of a train, per-car script modules), replay every instance
+                // into the shared scheduled buffer for its (layer, texture) bucket
+                // instead of one VBO bind + drawWithShader per instance. The replay
+                // drains later this same frame (the pending maps swap after this
+                // drain returns), through exactly the render layers mapped by
+                // stageToQueuedRenderLayer, so the geometry lands in the same
+                // pipelines the direct draws would have used.
+                //
+                // Primitive-mode safety (the yanyang.19 rail-model regression): the
+                // shared scheduled buffers are QUADS-based, so a QUADS-mode mesh
+                // (Blockbench) replays its vertex stream directly, while a
+                // TRIANGLES-mode mesh (OBJ — the default 3D rail and most custom
+                // rails) replays as degenerate quads (v0, v1, v2, v2). Anything
+                // else — or a queued layer that no longer builds quad-based
+                // buffers — skips the batching and keeps the per-instance VBO path.
+                final QueuedRenderLayer replayLayer = stageToQueuedRenderLayer(renderStage, lightStagesNeedNewEntity);
+                final VertexFormat.Mode modelDrawMode = newOptimizedModel.getDrawMode();
+                if (renderDetails.size() >= MODEL_INSTANCE_BATCH_MIN_INSTANCES
+                                && batchingBeneficial
+                                && newOptimizedModel.canAppendVertices()
+                                && newOptimizedModel.getVertexCount() >= 0
+                                && newOptimizedModel.getVertexCount() <= MODEL_INSTANCE_BATCH_MAX_VERTICES
+                                && (modelDrawMode == VertexFormat.Mode.QUADS || modelDrawMode == VertexFormat.Mode.TRIANGLES)
+                                && isQuadBasedQueuedLayer(replayLayer)) {
+                        final ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> batchDetails = renderDetails;
+                        scheduleRender(texture, false, replayLayer, (ms, vc, off) -> {
+                                for (int i = 0; i < batchDetails.size(); i++) {
+                                        final ObjectIntImmutablePair<StoredMatrixTransformations> renderDetailsEntry = batchDetails.get(i);
+                                        renderDetailsEntry.left().transform(ms, off);
                                         try {
-                                                newOptimizedModel.appendCaptured(consumer, matrixStack.last(), renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt()));
-                                        } finally {
-                                                matrixStack.popPose();
-                                        }
-                                }));
-                                return;
-                        }
-                        // Multi-instance batching: when the same small mesh is queued many
-                        // times this frame (repeated rail segments, a part shared by every
-                        // car of a train, per-car script modules), replay every instance
-                        // into the shared scheduled buffer for its (layer, texture) bucket
-                        // instead of one VBO bind + drawWithShader per instance. The replay
-                        // drains later this same frame (the pending maps swap after this
-                        // drain returns), through exactly the render layers mapped by
-                        // stageToQueuedRenderLayer, so the geometry lands in the same
-                        // pipelines the direct draws would have used.
-                        //
-                        // Primitive-mode safety (the yanyang.19 rail-model regression): the
-                        // shared scheduled buffers are QUADS-based, so a QUADS-mode mesh
-                        // (Blockbench) replays its vertex stream directly, while a
-                        // TRIANGLES-mode mesh (OBJ — the default 3D rail and most custom
-                        // rails) replays as degenerate quads (v0, v1, v2, v2). Anything
-                        // else — or a queued layer that no longer builds quad-based
-                        // buffers — skips the batching and keeps the per-instance VBO path.
-                        final QueuedRenderLayer replayLayer = stageToQueuedRenderLayer(renderStage, lightStagesNeedNewEntity);
-                        final VertexFormat.Mode modelDrawMode = newOptimizedModel.getDrawMode();
-                        if (renderDetails.size() >= MODEL_INSTANCE_BATCH_MIN_INSTANCES
-                                        && batchingBeneficial
-                                        && newOptimizedModel.canAppendVertices()
-                                        && newOptimizedModel.getVertexCount() >= 0
-                                        && newOptimizedModel.getVertexCount() <= MODEL_INSTANCE_BATCH_MAX_VERTICES
-                                        && (modelDrawMode == VertexFormat.Mode.QUADS || modelDrawMode == VertexFormat.Mode.TRIANGLES)
-                                        && isQuadBasedQueuedLayer(replayLayer)) {
-                                final ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> batchDetails = renderDetails;
-                                scheduleRender(texture, false, replayLayer, (ms, vc, off) -> {
-                                        for (int i = 0; i < batchDetails.size(); i++) {
-                                                final ObjectIntImmutablePair<StoredMatrixTransformations> renderDetailsEntry = batchDetails.get(i);
-                                                renderDetailsEntry.left().transform(ms, off);
-                                                try {
-                                                        final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt());
-                                                        if (modelDrawMode == VertexFormat.Mode.QUADS) {
-                                                                newOptimizedModel.appendCaptured(vc, ms.last(), packedLight);
-                                                        } else {
-                                                                newOptimizedModel.appendCapturedAsQuads(vc, ms.last(), packedLight);
-                                                        }
-                                                } finally {
-                                                        ms.popPose();
+                                                final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt());
+                                                if (modelDrawMode == VertexFormat.Mode.QUADS) {
+                                                        newOptimizedModel.appendCaptured(vc, ms.last(), packedLight);
+                                                } else {
+                                                        newOptimizedModel.appendCapturedAsQuads(vc, ms.last(), packedLight);
                                                 }
+                                        } finally {
+                                                ms.popPose();
                                         }
-                                });
-                                return;
-                        }
-                        renderLayer.setupRenderState();
+                                }
+                        });
+                        return;
+                }
+                // Direct per-instance VBO draws. Both the layer's GL state and the pose stack
+                // are restored in finally blocks: a throwing draw (disposed buffer, failed
+                // texture bind, bad pose) used to leave depth/blend/cull in the layer's state
+                // and the pose stack one push deeper for everything drawn afterwards.
+                renderLayer.setupRenderState();
+                try {
                         renderDetails.forEach(renderDetailsEntry -> {
                                 renderDetailsEntry.left().transform(matrixStack, offset);
                                 // Per-draw dimming travels through ColorModulator. While Beryl drives
@@ -723,14 +792,14 @@ public class MainRenderer {
                                 // (VulkanCompat#staticModelBakedLight) the division of labour under Beryl
                                 // is: the shader pack owns the light, the colour modulator stays neutral.
                                 final float lightMultiplier = renderStage.isFullBrightness || berylActive ? 1 : (float) renderDetailsEntry.rightInt() / 0xF;
-                                newOptimizedModel.render(matrixStack.last().pose(), lightMultiplier, RenderSystem.getShader());
-                                matrixStack.popPose();
+                                try {
+                                        newOptimizedModel.render(matrixStack.last().pose(), lightMultiplier, RenderSystem.getShader());
+                                } finally {
+                                        matrixStack.popPose();
+                                }
                         });
+                } finally {
                         renderLayer.clearRenderState();
-                }));
-
-                if (nativeRecorder != null) {
-                        nativeRecorder.submitAndClear();
                 }
         }
 

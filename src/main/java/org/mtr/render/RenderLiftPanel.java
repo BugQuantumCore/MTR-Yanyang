@@ -23,6 +23,7 @@ import org.mtr.client.IDrawing;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.core.data.Lift;
 import org.mtr.core.data.LiftDirection;
+import org.mtr.core.data.LiftFloor;
 import org.mtr.data.IGui;
 import org.mtr.font.FontRenderHelper;
 import org.mtr.font.FontRenderOptions;
@@ -84,7 +85,12 @@ public class RenderLiftPanel<T extends BlockLiftPanelBase.BlockEntityBase> exten
 
 		if (lift != null) {
 			final String currentFloorNumber = RenderLifts.getLiftDetails(world, lift, trackPosition).right().left();
-			final ObjectObjectImmutablePair<LiftDirection, ObjectObjectImmutablePair<String, String>> liftDetails = RenderLifts.getLiftDetails(world, lift, MTR.positionToBlockPos(lift.getCurrentFloor().getPosition()));
+			// The current floor may be null (empty / out-of-sync floor list); the panel
+			// then falls back to the track position, whose block entity lookup either
+			// hits the track-floor override or misses harmlessly.
+			final LiftFloor currentFloor = lift.getCurrentFloor();
+			final BlockPos currentFloorPos = currentFloor == null ? trackPosition : MTR.positionToBlockPos(currentFloor.getPosition());
+			final ObjectObjectImmutablePair<LiftDirection, ObjectObjectImmutablePair<String, String>> liftDetails = RenderLifts.getLiftDetails(world, lift, currentFloorPos);
 
 			final StoredMatrixTransformations storedMatrixTransformations2 = storedMatrixTransformations1.copy();
 			storedMatrixTransformations2.add(matrixStack -> {

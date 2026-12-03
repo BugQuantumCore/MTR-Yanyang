@@ -208,8 +208,13 @@ public final class RenderRails implements IGui {
                 });
 
                 if (holdingRailRelated) {
-                        // Render nodes
+                        // Render nodes — culled to the same render-distance sphere as the rails. Every
+                        // node of the whole network used to be looked up and queued each frame while a
+                        // rail tool was held, which stalled large networks.
                         MinecraftClientData.getInstance().positionsToRail.keySet().forEach(position -> {
+                                if (CullingHelper.getDistanceFromCamera(position.getX() + 0.5, position.getY() + 0.5, position.getZ() + 0.5) > renderDistance) {
+                                        return;
+                                }
                                 final BlockPos blockPos = MTR.positionToBlockPos(position);
                                 renderNode(clientWorld.getBlockState(blockPos), blockPos, () -> true, VulkanCompat.overlayLightForBeryl(DEFAULT_LIGHT));
                         });
