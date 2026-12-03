@@ -25,6 +25,7 @@ import org.mtr.core.tool.Vector;
 import org.mtr.data.IGui;
 import org.mtr.item.ItemDriverKey;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntObjectImmutablePair;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
@@ -42,7 +43,12 @@ import java.util.stream.Collectors;
 
 public final class RenderVehicles {
 
-        public static final ObjectArrayList<RidingPlayerInterpolation> RIDING_PLAYER_INTERPOLATIONS = new ObjectArrayList<>();
+        /**
+         * Render-side interpolation state per riding player / AI passenger, keyed by UUID for
+         * O(1) lookup: the previous linear list was scanned once per rendered rider per frame
+         * (quadratic with a busy platform crowd) and only pruned on dynamic data updates.
+         */
+        public static final Object2ObjectOpenHashMap<UUID, RidingPlayerInterpolation> RIDING_PLAYER_INTERPOLATIONS = new Object2ObjectOpenHashMap<>();
 
         /**
          * Collision boxes are dimension-keyed, but a same-dimension rejoin would otherwise
@@ -61,6 +67,7 @@ public final class RenderVehicles {
                 }
 
                 final double renderDistance = minecraftClient.levelRenderer.getLastViewDistance() * 16;
+                final Vec3 cameraPosition = minecraftClient.gameRenderer.getMainCamera().getPosition();
 
                 // When riding a moving vehicle, the client movement is always out of sync with the vehicle rendering. This produces annoying shaking effects.
                 // Offsets are used to render the vehicle with respect to the player position rather than the absolute world position, eliminating shaking.
@@ -79,34 +86,65 @@ public final class RenderVehicles {
 
                 // Iterate all vehicles that the client knows about
                 MinecraftClientData.getInstance().vehicles.forEach(vehicle -> {
-                        // Used to store gangway or barrier connection positions of the previously iterated car
-                        final ObjectArrayList<PreviousConnectionPositions> previousGangwayPositionsList = new ObjectArrayList<>();
-                        final ObjectArrayList<PreviousConnectionPositions> previousBarrierPositionsList = new ObjectArrayList<>();
-                        final PreviousGangwayMovementPositions previousGangwayMovementPositions = new PreviousGangwayMovementPositions();
-
-                        // Calculating vehicle transformations in advance
-                        final ObjectArrayList<ObjectObjectImmutablePair<VehicleCar, ObjectObjectImmutablePair<ObjectArrayList<PositionAndRotation>, PositionAndRotation>>> vehiclePropertiesList = vehicle.getSmoothedVehicleCarsAndPositions(millisElapsed)
-                                .stream()
-                                .map(vehicleCarAndPosition -> {
-                                        final ObjectArrayList<PositionAndRotation> bogiePositions = vehicleCarAndPosition.right()
-                                                .stream()
-                                                .map(bogiePosition -> {
-                                                        final int tiltMultiplier = vehicle.getReversed() ? -1 : 1;
-                                                        final Vehicle.PositionAndTiltAngle positionAndTiltAngle1 = bogiePosition.positionAndTiltAngle1();
-                                                        final Vehicle.PositionAndTiltAngle positionAndTiltAngle2 = bogiePosition.positionAndTiltAngle2();
-                                                        return new PositionAndRotation(positionAndTiltAngle1.position(), positionAndTiltAngle2.position(), positionAndTiltAngle1.tiltAngle() * tiltMultiplier, positionAndTiltAngle2.tiltAngle() * tiltMultiplier, true);
-                                                })
-                                                .collect(Collectors.toCollection(ObjectArrayList::new));
-                                        return new ObjectObjectImmutablePair<>(vehicleCarAndPosition.left(), new ObjectObjectImmutablePair<>(bogiePositions, new PositionAndRotation(bogiePositions, vehicleCarAndPosition.left(), vehicle.getTransportMode().hasPitchAscending || vehicle.getTransportMode().hasPitchDescending)));
-                                })
-                                .collect(Collectors.toCollection(ObjectArrayList::new));
-
-                        // Riding offset
+                        // Riding check first (cheap) — the vehicle the player is riding must never be
+                        // distance-skipped below, and its collision boxes are removed so the rider walks
+                        // freely inside the car.
                         final IntObjectImmutablePair<ObjectObjectImmutablePair<@Nullable Vec3, @Nullable Double>> ridingVehicleCarNumberAndOffset = VehicleRidingMovement.getRidingVehicleCarNumberAndOffset(vehicle.getId());
                         if (ridingVehicleCarNumberAndOffset != null) {
                                 ridingAnyVehicle[0] = true;
                                 VehicleCollisions.removeVehicle(vehicle.getId());
                         }
+
+                        // Whole-vehicle distance early-out (docs/PERFORMANCE.md §3.7). The smoothed
+                        // bogie build below is one path interpolation per bogie of the whole consist,
+                        // and it used to run for every vehicle the client knows about — before any
+                        // per-car distance check engaged. One head-position interpolation is enough
+                        // to prove the entire consist is beyond the render distance: every car point
+                        // is at most the consist length (along the path) from the head, so its
+                        // Manhattan distance to the camera is within 2x the consist length of the
+                        // head's (2 > sqrt(3), the axis-aligned worst case). Out-of-range vehicles
+                        // contribute no drawing (already culled per car), no sounds (inaudible far
+                        // beyond 16 blocks) and no collision boxes (registered within 128 blocks
+                        // only) — skipping them is invisible.
+                        final Vehicle.PositionAndTiltAngle headPosition = vehicle.getHeadPositionAndTiltAngle();
+                        if (ridingVehicleCarNumberAndOffset == null && headPosition != null) {
+                                final double headDistanceFromCamera = Math.abs(headPosition.position().x() - cameraPosition.x) + Math.abs(headPosition.position().y() - cameraPosition.y) + Math.abs(headPosition.position().z() - cameraPosition.z);
+                                if (headDistanceFromCamera > renderDistance + vehicle.vehicleExtraData.getTotalVehicleLength() * 2) {
+                                        return;
+                                }
+                        }
+
+                        // Used to store gangway or barrier connection positions of the previously iterated car
+                        final ObjectArrayList<PreviousConnectionPositions> previousGangwayPositionsList = new ObjectArrayList<>();
+                        final ObjectArrayList<PreviousConnectionPositions> previousBarrierPositionsList = new ObjectArrayList<>();
+                        final PreviousGangwayMovementPositions previousGangwayMovementPositions = new PreviousGangwayMovementPositions();
+
+                        // Calculating vehicle transformations in advance — plain loops, no streams: the
+                        // two nested pipelines below ran once per vehicle per frame (an inner stream per
+                        // car, two collectors, spliterators and wrapper objects — ~25 allocations for a
+                        // 12-car train every frame, pure garbage-churn pressure on the render thread). The
+                        // loop produces the identical list with a third of the allocations (see
+                        // docs/PERFORMANCE.md §3.5, the upstream flag this finally fixes).
+                        final ObjectArrayList<ObjectObjectImmutablePair<VehicleCar, ObjectObjectImmutablePair<ObjectArrayList<PositionAndRotation>, PositionAndRotation>>> vehiclePropertiesList = new ObjectArrayList<>();
+                        final ObjectArrayList<ObjectObjectImmutablePair<VehicleCar, ObjectArrayList<Vehicle.BogiePosition>>> smoothedVehicleCarsAndPositions = vehicle.getSmoothedVehicleCarsAndPositions(millisElapsed);
+                        final boolean hasPitch = vehicle.getTransportMode().hasPitchAscending || vehicle.getTransportMode().hasPitchDescending;
+                        for (int carIndex = 0; carIndex < smoothedVehicleCarsAndPositions.size(); carIndex++) {
+                                final ObjectObjectImmutablePair<VehicleCar, ObjectArrayList<Vehicle.BogiePosition>> vehicleCarAndPosition = smoothedVehicleCarsAndPositions.get(carIndex);
+                                final ObjectArrayList<Vehicle.BogiePosition> rawBogiePositions = vehicleCarAndPosition.right();
+                                final ObjectArrayList<PositionAndRotation> bogiePositions = new ObjectArrayList<>(rawBogiePositions.size());
+                                for (int bogieIndex = 0; bogieIndex < rawBogiePositions.size(); bogieIndex++) {
+                                        final Vehicle.BogiePosition bogiePosition = rawBogiePositions.get(bogieIndex);
+                                        // The tilt multiplies by -1 when the vehicle is reversed, exactly like the stream version did.
+                                        final double tiltMultiplier = vehicle.getReversed() ? -1 : 1;
+                                        final Vehicle.PositionAndTiltAngle positionAndTiltAngle1 = bogiePosition.positionAndTiltAngle1();
+                                        final Vehicle.PositionAndTiltAngle positionAndTiltAngle2 = bogiePosition.positionAndTiltAngle2();
+                                        bogiePositions.add(new PositionAndRotation(positionAndTiltAngle1.position(), positionAndTiltAngle2.position(), positionAndTiltAngle1.tiltAngle() * tiltMultiplier, positionAndTiltAngle2.tiltAngle() * tiltMultiplier, true));
+                                }
+                                vehiclePropertiesList.add(new ObjectObjectImmutablePair<>(vehicleCarAndPosition.left(), new ObjectObjectImmutablePair<>(bogiePositions, new PositionAndRotation(bogiePositions, vehicleCarAndPosition.left(), hasPitch))));
+                        }
+
+                        // Riding offset (the riding lookup itself already ran above, before the
+                        // distance early-out)
                         final int ridingCarNumber;
                         final PositionAndRotation ridingCarPositionAndRotation;
                         final Vec3 offsetVector;
@@ -117,7 +155,15 @@ public final class RenderVehicles {
                                 offsetVector = null;
                                 offsetRotation = null;
                         } else {
-                                ridingCarNumber = ridingVehicleCarNumberAndOffset.leftInt();
+                                final int ridingCarNumberRaw = ridingVehicleCarNumberAndOffset.leftInt();
+                                if (ridingCarNumberRaw < 0 || ridingCarNumberRaw >= vehiclePropertiesList.size()) {
+                                        // The riding car index no longer exists on this vehicle (the
+                                        // consist shrank after a server update, or the player walked
+                                        // through the last car's gangway). Indexing the list throws
+                                        // IndexOutOfBoundsException on the render thread.
+                                        return;
+                                }
+                                ridingCarNumber = ridingCarNumberRaw;
                                 ridingCarPositionAndRotation = vehiclePropertiesList.get(ridingCarNumber).right().right();
                                 offsetVector = ridingVehicleCarNumberAndOffset.right().left();
                                 final Double tempOffsetRotation = ridingVehicleCarNumberAndOffset.right().right();
@@ -423,6 +469,19 @@ public final class RenderVehicles {
                         return;
                 }
 
+                // Skip the whole rebuild when nothing changed since the last frame. The build
+                // below re-derives the hull, re-sorts the doorway corridors and re-rotates every
+                // box into world space (a dozen-plus allocations per car), and the registry's own
+                // equality early-out only engages AFTER that work. A car standing at a platform
+                // (or a train parked in a depot) has bit-identical inputs every frame; a moving
+                // car fails the check immediately and rebuilds exactly as before.
+                if (!VehicleCollisions.shouldRebuildCar(
+                                vehicleId, carNumber,
+                                carPositionAndRotation.position.x(), carPositionAndRotation.position.y(), carPositionAndRotation.position.z(),
+                                carPositionAndRotation.yaw, carPositionAndRotation.pitch, carPositionAndRotation.roll, openDoorways)) {
+                        return;
+                }
+
                 double minX = Double.POSITIVE_INFINITY;
                 double minY = Double.POSITIVE_INFINITY;
                 double minZ = Double.POSITIVE_INFINITY;
@@ -637,38 +696,36 @@ public final class RenderVehicles {
         public static void renderPlayer(Player playerEntity, @Nullable Passenger aiPassenger, int ridingCar, double minZ, double maxZ, Vec3 playerOffsetVector, double additionalRotation, double oscillationAmount, @Nullable Vec3 offsetVector, @Nullable Double offsetRotation, PositionAndRotation playerCarPositionAndRotation, @Nullable PositionAndRotation ridingCarPositionAndRotation, Vec3 cameraShakeOffset) {
                 Vector interpolatedPosition = null;
 
-                for (final RidingPlayerInterpolation ridingPlayerInterpolation : RIDING_PLAYER_INTERPOLATIONS) {
-                        if (ridingPlayerInterpolation.uuid.equals(playerEntity.getUUID())) {
-                                // Interpolate movement
-                                if (ridingCar >= 0 && ridingPlayerInterpolation.ridingCar == ridingCar) {
-                                        ridingPlayerInterpolation.interpolationX.setValue(playerOffsetVector.x, ridingPlayerInterpolation.previousX != playerOffsetVector.x);
-                                        ridingPlayerInterpolation.interpolationY.setValue(playerOffsetVector.y, ridingPlayerInterpolation.previousY != playerOffsetVector.y);
-                                        ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, ridingPlayerInterpolation.previousZ != playerOffsetVector.z);
+                RidingPlayerInterpolation ridingPlayerInterpolation = RIDING_PLAYER_INTERPOLATIONS.get(playerEntity.getUUID());
+                if (ridingPlayerInterpolation != null) {
+                        // Interpolate movement
+                        if (ridingCar >= 0 && ridingPlayerInterpolation.ridingCar == ridingCar) {
+                                ridingPlayerInterpolation.interpolationX.setValue(playerOffsetVector.x, ridingPlayerInterpolation.previousX != playerOffsetVector.x);
+                                ridingPlayerInterpolation.interpolationY.setValue(playerOffsetVector.y, ridingPlayerInterpolation.previousY != playerOffsetVector.y);
+                                ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, ridingPlayerInterpolation.previousZ != playerOffsetVector.z);
+                        } else {
+                                ridingPlayerInterpolation.interpolationX.setValueDirect(playerOffsetVector.x);
+                                ridingPlayerInterpolation.interpolationY.setValueDirect(playerOffsetVector.y);
+                                if (ridingCar >= 0) {
+                                        // Entity came from a gangway
+                                        ridingPlayerInterpolation.interpolationZ.setValueDirect(ridingCar > ridingPlayerInterpolation.ridingCar ? minZ : maxZ);
+                                        ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, true);
                                 } else {
-                                        ridingPlayerInterpolation.interpolationX.setValueDirect(playerOffsetVector.x);
-                                        ridingPlayerInterpolation.interpolationY.setValueDirect(playerOffsetVector.y);
-                                        if (ridingCar >= 0) {
-                                                // Entity came from a gangway
-                                                ridingPlayerInterpolation.interpolationZ.setValueDirect(ridingCar > ridingPlayerInterpolation.ridingCar ? minZ : maxZ);
-                                                ridingPlayerInterpolation.interpolationZ.setValue(playerOffsetVector.z, true);
-                                        } else {
-                                                ridingPlayerInterpolation.interpolationZ.setValueDirect(playerOffsetVector.z);
-                                        }
+                                        ridingPlayerInterpolation.interpolationZ.setValueDirect(playerOffsetVector.z);
                                 }
-                                ridingPlayerInterpolation.ridingCar = ridingCar;
-                                ridingPlayerInterpolation.previousX = playerOffsetVector.x;
-                                ridingPlayerInterpolation.previousY = playerOffsetVector.y;
-                                ridingPlayerInterpolation.previousZ = playerOffsetVector.z;
-                                interpolatedPosition = new Vector(ridingPlayerInterpolation.interpolationX.getValue(), ridingPlayerInterpolation.interpolationY.getValue(), ridingPlayerInterpolation.interpolationZ.getValue());
-                                break;
                         }
+                        ridingPlayerInterpolation.ridingCar = ridingCar;
+                        ridingPlayerInterpolation.previousX = playerOffsetVector.x;
+                        ridingPlayerInterpolation.previousY = playerOffsetVector.y;
+                        ridingPlayerInterpolation.previousZ = playerOffsetVector.z;
+                        interpolatedPosition = new Vector(ridingPlayerInterpolation.interpolationX.getValue(), ridingPlayerInterpolation.interpolationY.getValue(), ridingPlayerInterpolation.interpolationZ.getValue());
                 }
 
                 if (interpolatedPosition == null) {
                         // If the player is not found in RIDING_PLAYER_INTERPOLATIONS
                         interpolatedPosition = new Vector(playerOffsetVector.x, playerOffsetVector.y, playerOffsetVector.z);
-                        final RidingPlayerInterpolation ridingPlayerInterpolation = new RidingPlayerInterpolation(playerEntity.getUUID());
-                        RIDING_PLAYER_INTERPOLATIONS.add(ridingPlayerInterpolation);
+                        ridingPlayerInterpolation = new RidingPlayerInterpolation(playerEntity.getUUID());
+                        RIDING_PLAYER_INTERPOLATIONS.put(playerEntity.getUUID(), ridingPlayerInterpolation);
                         ridingPlayerInterpolation.interpolationX.setValueDirect(playerOffsetVector.x);
                         ridingPlayerInterpolation.interpolationY.setValueDirect(playerOffsetVector.y);
                         ridingPlayerInterpolation.interpolationZ.setValueDirect(playerOffsetVector.z);
@@ -716,21 +773,27 @@ public final class RenderVehicles {
                         // Render player
                         MainRenderer.scheduleRender(QueuedRenderLayer.INTERIOR, (matrixStack, vertexConsumer, offset) -> {
                                 storedMatrixTransformations.transform(matrixStack, offset);
-                                Drawing.rotateXDegrees(matrixStack, 180);
-                                Drawing.rotateYRadians(matrixStack, (float) (Math.PI + additionalRotation));
-                                if (aiPassenger == null) {
+                                try {
+                                        Drawing.rotateXDegrees(matrixStack, 180);
+                                        Drawing.rotateYRadians(matrixStack, (float) (Math.PI + additionalRotation));
+                                        if (aiPassenger == null) {
 //? if >= 1.21.4 {
-                                        minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                                minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
 //? } else {
-                                        /*minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                                /*minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
 //
 *///? }
-                                } else {
-                                        // AI standee: same expected matrix state, rendered through the model
-                                        // renderer with the phone-possible standing pose.
-                                        PassengerModelRenderer.renderPassenger(clientLevel, aiPassenger, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                        } else {
+                                                // AI standee: same expected matrix state, rendered through the model
+                                                // renderer with the phone-possible standing pose.
+                                                PassengerModelRenderer.renderPassenger(clientLevel, aiPassenger, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                        }
+                                } finally {
+                                        // The entity dispatcher may throw (broken player model, missing skin part);
+                                        // the pose pushed by transform() must still be popped or every later draw
+                                        // of the frame inherits this rider's transform.
+                                        matrixStack.popPose();
                                 }
-                                matrixStack.popPose();
                         });
                 }
         }

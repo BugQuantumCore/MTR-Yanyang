@@ -30,6 +30,7 @@ import org.mtr.item.ItemLiftRefresher;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntObjectImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
@@ -333,28 +334,40 @@ public class RenderLifts implements IGui {
          */
         @Nullable
         private static ClientLevel liftPathCacheLevel;
-        private static long liftPathCacheTime;
-        private static final Object2ObjectOpenHashMap<ObjectObjectImmutablePair<Position, Position>, ObjectArrayList<Vector>> liftPathCache = new Object2ObjectOpenHashMap<>();
-        private static final int LIFT_PATH_CACHE_TTL = 2000;
+        private static final Object2ObjectLinkedOpenHashMap<ObjectObjectImmutablePair<Position, Position>, CachedLiftPath> liftPathCache = new Object2ObjectLinkedOpenHashMap<>();
+        private static final long LIFT_PATH_CACHE_TTL = 2000;
+        /**
+         * Per-entry expiry jitter. The previous global-TTL design expired the whole cache at
+         * once every {@link #LIFT_PATH_CACHE_TTL} milliseconds, so every lift in the world ran
+         * its recursive shaft scan in the <em>same</em> frame — a periodic stutter every two
+         * seconds. Entries now expire individually, their expiries spread over a jitter window,
+         * so at most a few scans land in any one frame.
+         */
+        private static final long LIFT_PATH_CACHE_JITTER = 3000;
         private static final int LIFT_PATH_CACHE_LIMIT = 1024;
 
+        private record CachedLiftPath(ObjectArrayList<Vector> path, long expiry) {
+        }
+
         private static ObjectArrayList<Vector> findPathCached(ClientLevel clientWorld, Position startPosition, Position endPosition) {
-                final long currentTime = System.currentTimeMillis();
-                if (clientWorld != liftPathCacheLevel || currentTime - liftPathCacheTime > LIFT_PATH_CACHE_TTL) {
+                if (clientWorld != liftPathCacheLevel) {
                         liftPathCache.clear();
                         liftPathCacheLevel = clientWorld;
-                        liftPathCacheTime = currentTime;
                 }
 
                 final ObjectObjectImmutablePair<Position, Position> key = new ObjectObjectImmutablePair<>(startPosition, endPosition);
-                ObjectArrayList<Vector> cachedPath = liftPathCache.get(key);
-                if (cachedPath == null) {
-                        cachedPath = ItemLiftRefresher.findPath(clientWorld, startPosition, endPosition);
-                        if (liftPathCache.size() >= LIFT_PATH_CACHE_LIMIT) {
-                                liftPathCache.clear();
+                final long now = System.currentTimeMillis();
+                CachedLiftPath cached = liftPathCache.getAndMoveToFirst(key);
+                if (cached == null || now >= cached.expiry()) {
+                        final ObjectArrayList<Vector> path = ItemLiftRefresher.findPath(clientWorld, startPosition, endPosition);
+                        cached = new CachedLiftPath(path, now + LIFT_PATH_CACHE_TTL + Math.floorMod(startPosition.getX() * 31 + endPosition.getX() + endPosition.getZ() * 7, LIFT_PATH_CACHE_JITTER));
+                        liftPathCache.putAndMoveToFirst(key, cached);
+                        while (liftPathCache.size() > LIFT_PATH_CACHE_LIMIT) {
+                                // Evict the least-recently-used entry, never the whole cache: a
+                                // mass clear would put every lift's shaft scan into one frame again.
+                                liftPathCache.removeLast();
                         }
-                        liftPathCache.put(key, cachedPath);
                 }
-                return cachedPath;
+                return cached.path();
         }
 }

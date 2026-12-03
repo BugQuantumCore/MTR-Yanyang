@@ -155,6 +155,54 @@ public final class VehicleCollisions {
         }
 
         /**
+         * Cached transform inputs of the last built box set, so a car whose position, rotation
+         * and open doorway corridors are bit-identical to the previous frame can skip the whole
+         * hull rebuild in {@code RenderVehicles#registerCarCollisionBoxes} (the registry's own
+         * equality early-out only engages after the boxes have been re-derived, re-sorted and
+         * re-rotated — a dozen-plus allocations per car). Keyed exactly like {@link #ENTRIES};
+         * entries die with their car through the same stale prune, the same {@link #clear()} and
+         * the same {@link #removeVehicle(long)} so a pruned or deliberately removed car is always
+         * rebuilt (never wrongly skipped) the moment it renders again.
+         */
+        private static final Object2ObjectLinkedOpenHashMap<CarKey, Inputs> LAST_INPUTS = new Object2ObjectLinkedOpenHashMap<>();
+
+        /**
+         * @return whether the car's collision boxes need rebuilding this frame — {@code false}
+         *         means the transform inputs and the set of open doorway corridors are
+         *         bit-identical to the last build, so the existing boxes stay and the stale
+         *         clock is refreshed in their place.
+         */
+        public static boolean shouldRebuildCar(long vehicleId, int carNumber, double x, double y, double z, double yaw, double pitch, double roll, List<AABB> openDoorways) {
+                // The doorway list holds the cached resource's stable AABB instances, so the
+                // identity hash of each member plus the size is an exact, cheap set signature:
+                // a different open corridor set, a rebuilt resource cache or a different filter
+                // result all change it.
+                int doorwayHash = openDoorways.size();
+                for (int i = 0; i < openDoorways.size(); i++) {
+                        doorwayHash = doorwayHash * 31 + System.identityHashCode(openDoorways.get(i));
+                }
+
+                final CarKey key = new CarKey(vehicleId, carNumber);
+                final Inputs last = LAST_INPUTS.get(key);
+                if (last != null && last.matches(x, y, z, yaw, pitch, roll, doorwayHash)) {
+                        // Refresh the stale clock so the standing car keeps its boxes (and the
+                        // knockback velocity stays whatever it was), exactly as the per-frame
+                        // equality path inside updateCar does.
+                        final Entry entry = ENTRIES.get(key);
+                        if (entry != null) {
+                                entry.time = System.nanoTime();
+                        }
+                        return false;
+                }
+
+                LAST_INPUTS.putAndMoveToFirst(key, new Inputs(x, y, z, yaw, pitch, roll, doorwayHash));
+                while (LAST_INPUTS.size() > LIMIT * 2) {
+                        LAST_INPUTS.removeLast();
+                }
+                return true;
+        }
+
+        /**
          * Ends the frame: prunes stale boxes and publishes a fresh immutable snapshot. Called
          * once after the per-frame car registration pass.
          */
@@ -164,6 +212,9 @@ public final class VehicleCollisions {
                 while (iterator.hasNext()) {
                         final var entry = iterator.next();
                         if (now - entry.getValue().time > STALE_MILLIS * 1_000_000) {
+                                // The input cache dies with its car: a car that stops rendering for
+                                // half a second must rebuild (not skip) when it renders again.
+                                LAST_INPUTS.remove(entry.getKey());
                                 iterator.remove();
                                 snapshotDirty = true;
                         }
@@ -176,6 +227,7 @@ public final class VehicleCollisions {
          */
         public static void clear() {
                 ENTRIES.clear();
+                LAST_INPUTS.clear();
                 KNOCKBACK_COOLDOWNS.clear();
                 SNAPSHOT = List.of();
                 snapshotDirty = false;
@@ -190,6 +242,9 @@ public final class VehicleCollisions {
                                 snapshotDirty = true;
                         }
                 }
+                // A boarding vehicle must be rebuilt (never skipped) the moment its last rider
+                // dismounts and it renders as a solid car again.
+                LAST_INPUTS.keySet().removeIf(key -> key.vehicleId == vehicleId);
         }
 
         /**
@@ -308,6 +363,31 @@ public final class VehicleCollisions {
         }
 
         private record CarKey(long vehicleId, int carNumber) {
+        }
+
+        /** Bit-exact transform inputs of one car's last collision-box build, plus the open-doorway set signature. */
+        private static final class Inputs {
+                private final double x;
+                private final double y;
+                private final double z;
+                private final double yaw;
+                private final double pitch;
+                private final double roll;
+                private final int doorwayHash;
+
+                private Inputs(double x, double y, double z, double yaw, double pitch, double roll, int doorwayHash) {
+                        this.x = x;
+                        this.y = y;
+                        this.z = z;
+                        this.yaw = yaw;
+                        this.pitch = pitch;
+                        this.roll = roll;
+                        this.doorwayHash = doorwayHash;
+                }
+
+                private boolean matches(double x, double y, double z, double yaw, double pitch, double roll, int doorwayHash) {
+                        return this.x == x && this.y == y && this.z == z && this.yaw == yaw && this.pitch == pitch && this.roll == roll && this.doorwayHash == doorwayHash;
+                }
         }
 
         private static final class Entry {

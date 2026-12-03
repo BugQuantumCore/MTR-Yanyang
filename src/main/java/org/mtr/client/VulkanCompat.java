@@ -57,6 +57,11 @@ public final class VulkanCompat {
         private static volatile boolean radianceActive = detectRadiance();
         private static volatile boolean radianceGlInterop = detectRadianceGlInterop();
         /**
+         * Whether an Iris-family shader pipeline (Iris, or the Oculus port keeping the old
+         * package) is installed. Probed once like every other class-presence check.
+         */
+        private static volatile boolean irisPresent = detectIris();
+        /**
          * Beryl's runtime "the shader pipeline is driving this frame" flag — the
          * package-private static boolean
          * {@code net.beryl.render.RenderingPipeline.useShaderPipeline}, resolved
@@ -176,6 +181,21 @@ public final class VulkanCompat {
          */
         public static boolean isVulkanModActive() {
                 return vulkanModActive;
+        }
+
+        private static boolean detectIris() {
+                return isClassPresent("net.irisshaders.iris.Iris") || isClassPresent("net.coderbot.iris.Iris");
+        }
+
+        /**
+         * @return {@code true} when an Iris-family shader pipeline (Iris, or a port keeping
+         *         the old {@code net.coderbot} package) is installed. Under a shader pack every
+         *         draw call pays a pipeline dispatch, so multi-instance batching stays enabled;
+         *         on plain OpenGL it does not pay for itself (see
+         *         {@code MainRenderer#isMultiInstanceBatchingBeneficial}).
+         */
+        public static boolean isIrisPresent() {
+                return irisPresent;
         }
 
         /**

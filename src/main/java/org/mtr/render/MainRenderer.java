@@ -346,9 +346,14 @@ public class MainRenderer {
                                                 case EXTERIOR_TRANSLUCENT -> MoreRenderLayers.getExteriorTranslucent(key);
                                                 case LINES -> RenderType.lines();
                                         };
+                                        // One buffer lookup per (layer, texture) bucket — every draw in the
+                                        // bucket resolves to the same RenderType instance, so the per-draw
+                                        // getBuffer round-trip through the buffer source was pure overhead
+                                        // (one call per scheduled draw, thousands per frame).
+                                        final VertexConsumer buffer = vertexConsumerProvider.getBuffer(renderLayer);
                                         value.forEach(renderer -> {
                                                 try {
-                                                        renderer.accept(matrixStack, vertexConsumerProvider.getBuffer(renderLayer), offset);
+                                                        renderer.accept(matrixStack, buffer, offset);
                                                 } catch (Throwable t) {
                                                         logScheduledRenderFailure(key, queuedRenderLayer, t);
                                                 }
@@ -475,6 +480,29 @@ public class MainRenderer {
          */
         private static final Object2ObjectOpenHashMap<QueuedRenderLayer, Boolean> QUAD_BASED_QUEUED_LAYER = new Object2ObjectOpenHashMap<>();
 
+        /**
+         * Whether the multi-instance batching (replaying every queued instance of a mesh
+         * into the shared scheduled buffer) actually pays off under the renderer driving
+         * this frame.
+         *
+         * <p>The batching trades one {@code setupRenderState} + {@code drawWithShader} per
+         * instance for CPU vertex work: every vertex of every instance is re-transformed
+         * and re-written through the shared {@code BufferBuilder} each frame, and the whole
+         * bucket is re-uploaded to the GPU. Under translated / redirected pipelines
+         * (VulkanMod, Beryl), Radiance's captured layer path, and Iris with a shader pack,
+         * each per-instance draw round-trips a pipeline dispatch, so replaying wins — that
+         * is what the batching was introduced for. On <b>plain OpenGL</b> none of that
+         * applies: static-VBO draws with one uniform upload are near-free, while the
+         * replay makes a rail network queue hundreds of thousands of CPU-written vertices
+         * per frame (every rail segment of every in-range rail, × 4/3 for OBJ meshes
+         * replayed as degenerate quads) and a multi-megabyte buffer re-upload — the direct
+         * per-instance path is several times cheaper there. Plain GL therefore keeps the
+         * upstream draw behaviour, which is also the fastest configuration measured.</p>
+         */
+        private static boolean isMultiInstanceBatchingBeneficial() {
+                return org.mtr.client.VulkanCompat.isVulkanModActive() || org.mtr.client.VulkanCompat.isBerylActive() || org.mtr.client.VulkanCompat.isRadianceActive() || org.mtr.client.VulkanCompat.isIrisPresent();
+        }
+
         private static boolean isQuadBasedQueuedLayer(QueuedRenderLayer queuedRenderLayer) {
                 final Boolean cached = QUAD_BASED_QUEUED_LAYER.get(queuedRenderLayer);
                 if (cached != null) {
@@ -562,6 +590,9 @@ public class MainRenderer {
 
         private static void renderModel(PoseStack matrixStack, Object2ObjectOpenHashMap<NewOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>>> modelRenders, Vec3 offset) {
                 final boolean berylActive = org.mtr.client.VulkanCompat.isBerylActive();
+                // Decided once per drain (the Beryl activity read is a reflective field lookup,
+                // and this used to be re-evaluated for every model × stage of the frame).
+                final boolean batchingBeneficial = isMultiInstanceBatchingBeneficial();
                 // Native Vulkan pipeline (protocol v2): models built through the exchange
                 // carry a native mesh; their draws are queued into the shared-memory frame
                 // slot as RAW pose matrices + the RAW packed lightmap int, and the C++ side
@@ -654,6 +685,7 @@ public class MainRenderer {
                         final QueuedRenderLayer replayLayer = stageToQueuedRenderLayer(renderStage, lightStagesNeedNewEntity);
                         final VertexFormat.Mode modelDrawMode = newOptimizedModel.getDrawMode();
                         if (renderDetails.size() >= MODEL_INSTANCE_BATCH_MIN_INSTANCES
+                                        && batchingBeneficial
                                         && newOptimizedModel.canAppendVertices()
                                         && newOptimizedModel.getVertexCount() >= 0
                                         && newOptimizedModel.getVertexCount() <= MODEL_INSTANCE_BATCH_MAX_VERTICES

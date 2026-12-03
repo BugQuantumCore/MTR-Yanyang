@@ -15,6 +15,22 @@
 >
 > Cross-references use `path:line-range` so an IDE "Go to Line" works directly.
 
+> **Update (gl-perf batch, yanyang.20)** — the OpenGL frame-time regression against
+> upstream 4.1.x is closed. Root cause: the yanyang.19 multi-instance batching replayed
+> every queued mesh instance through the shared `BufferBuilder` each frame — the right
+> trade under translated/redirected pipelines (VulkanMod, Beryl, Radiance, Iris with a
+> shader pack, where every draw round-trips a pipeline dispatch), but on plain OpenGL it
+> re-wrote and re-uploaded every vertex on the CPU every frame (~MBs per frame on a busy
+> network) where the upstream per-instance static-VBO draw is near-free. The batching is
+> now gated by `MainRenderer#isMultiInstanceBatchingBeneficial` and plain GL keeps the
+> upstream draw behaviour. Also landed in the same batch: §3.5 (stream chains → loops),
+> §3.7 (whole-vehicle distance early-out before the smoothed bogie build), §3.8 (one
+> `getBuffer` per (layer, texture) bucket instead of per draw), riding-player
+> interpolation O(1) via UUID map, standing-car collision-hull rebuild skip, and the
+> lift path cache expiry spread (was: every lift's recursive shaft scan in the same
+> frame, every 2 s). §3.1 (MODEL_RENDERS churn) was evaluated and deliberately deferred
+> — the per-frame allocation is ~µs-scale, not worth the structural risk.
+
 ---
 
 ## 1. Real-time resource loading (OBJ models and friends)
