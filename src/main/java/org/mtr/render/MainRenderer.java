@@ -29,6 +29,7 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectIntImmutablePair;
 import org.mtr.model.NewOptimizedModel;
+import org.mtr.nativeobj.NativeFrameRecorder;
 import org.mtr.registry.KeyBindings;
 import org.mtr.resource.RenderStage;
 
@@ -680,7 +681,7 @@ public class MainRenderer {
                 }
         }
 
-        private static void renderModelEntries(PoseStack matrixStack, @Nullable org.mtr.nativeobj.NativeFrameRecorder nativeRecorder, boolean berylActive, boolean batchingBeneficial, boolean lightStagesNeedNewEntity, NewOptimizedModel newOptimizedModel, RenderStage renderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> renderDetails, Vec3 offset) {
+        private static void renderModelEntries(PoseStack matrixStack, @Nullable NativeFrameRecorder nativeRecorder, boolean berylActive, boolean batchingBeneficial, boolean lightStagesNeedNewEntity, NewOptimizedModel newOptimizedModel, RenderStage renderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> renderDetails, Vec3 offset) {
                 final org.mtr.nativeobj.NativeModel nativeModel = newOptimizedModel.getNativeModel();
                 if (nativeRecorder != null && nativeModel != null) {
                         renderDetails.forEach(renderDetailsEntry -> {
