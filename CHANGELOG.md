@@ -2,6 +2,11 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.21 (2026-12-03)
+
+- 修复纯 OpenGL 环境下的严重卡顿（相对原版 4.1.x 的帧率回归，yanyang.19 引入）：多实例合批在 VulkanMod/Beryl/Radiance/Iris 管线下是赚的，但在纯 GL 下每帧在 CPU 重写并重传全部合批顶点——繁忙线路网络下每帧数 MB。合批现在按渲染后端门控，纯 GL 回退原版逐实例直绘；另附一批渲染线程开销削减（整车距离早退、流式分配消除、桶级缓冲查找、静止车厢与电梯扫描去抖）。
+- 全仓库稳定性审计落地（16 文件）：单个坏模型/坏资源/坏声音配置不再中断整帧渲染或整个资源包加载；电梯无当前楼层、坏损列车网络数据、未知包 id 等边界不再崩溃渲染线程；HTTP 连接加超时。
+
 ## 4.1.0-beta-2.yanyang.20 (2026-11-27)
 
 - 修复 yanyang.19 引入的 OBJ 轨道模型碎裂（含默认 3D 轨道，OpenGL 与 VulkanMod/Beryl 均受影响）：合批回放把三角形流写入四边形缓冲导致几何错乱。OBJ 网格现以退化四边形回放，并运行时探测目标图层模式，模式不匹配时自动回退逐实例绘制，绘制正确性与合批性能同时保留。
