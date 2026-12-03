@@ -50,7 +50,11 @@ on:
 #   windows-arm64   native, windows-11-arm  (MSVC ARM64)
 #   linux-x64       native, ubuntu-latest
 #   linux-arm64     native, ubuntu-24.04-arm
-#   macos-arm64     native, macos-26 (Apple Silicon; deployment target 15.0)
+#   macos-arm64     cross, macos-15-intel + macOS SDK (arm64, deployment target 15.0)
+#                   — cross-compiled on an Intel runner because the hosted arm64
+#                   macOS pool kept failing to acquire the job at all (cancelled
+#                   after 15 min with no runner, three releases in a row); the
+#                   produced dylib is the same arm64 Mach-O a native build gives.
 #   android-arm64   cross, ubuntu-latest + Android NDK (bionic, API 26)
 #   ios-arm64       cross, macos-15-intel + iOS SDK (arm64, ad-hoc signed)
 #   ipados-arm64    iPadOS shares the iphoneos platform binary with iOS —
@@ -98,11 +102,14 @@ jobs:
             cross: ''
             rustTargets: ''
           - name: macos-arm64
-            os: macos-26
+            # Intel runner + -arch arm64: see the platform table above. The job
+            # name and artifact name are unchanged so the assemble step and the
+            # release verifier keep matching it.
+            os: macos-15-intel
             platform: macos-arm64
             library: libwrvk.dylib
-            cross: ''
-            rustTargets: ''
+            cross: macos
+            rustTargets: aarch64-apple-darwin
           - name: android-arm64
             os: ubuntu-latest
             platform: android-arm64
@@ -171,6 +178,30 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE=$NDK_HOME/build/cmake/android.toolchain.cmake
           -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
           -DWRXR_TARGET=aarch64-linux-android
+
+      - name: Prepare the macOS cross toolchain
+        if: matrix.cross == 'macos'
+        # rustc passes -arch arm64 and the deployment target itself for the
+        # aarch64-apple-darwin triple; the wrapper only selects the macOS SDK
+        # for the clang driver (the Intel host default would be macosx + x86_64).
+        run: |
+          set -e
+          printf '#!/bin/sh\nexec xcrun --sdk macosx clang "$@"\n' > "$RUNNER_TEMP/macos-clang.sh"
+          chmod +x "$RUNNER_TEMP/macos-clang.sh"
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$RUNNER_TEMP/macos-clang.sh" >> "$GITHUB_ENV"
+
+      - name: Configure (macOS cross)
+        if: matrix.cross == 'macos'
+        # CMAKE_OSX_ARCHITECTURES=arm64 drives both the C++ bundle and the
+        # Rust staticlib; MACOSX_DEPLOYMENT_TARGET=15.0 (job env) is read by
+        # CMake as the deployment target default. Tests are host-only and
+        # skipped: an Intel runner cannot execute an arm64 binary. The native
+        # test coverage for this platform lives in the Linux runs of the same
+        # C++/Rust sources.
+        run: >
+          cmake -S native -B native/build -DWRVK_BUILD_TESTS=OFF
+          -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DWRXR_TARGET=aarch64-apple-darwin
 
       - name: Prepare the iOS cross toolchain
         if: matrix.cross == 'ios'
@@ -244,6 +275,31 @@ jobs:
           lipo -info native/build/libwrvk.dylib | grep -q arm64 || { echo "not arm64"; exit 1; }
           otool -l native/build/libwrvk.dylib | grep -Eq "platform (IOS|2)" \
             || { echo "not an iOS-platform dylib (see the load commands above)"; exit 1; }
+
+      - name: Verify the macOS library
+        if: matrix.cross == 'macos'
+        # otool prints the NUMERIC build-version platform unless -v is passed
+        # (1=MACOS 2=IOS); accept both spellings, and pin the minimum OS to
+        # the deployment target so a newer SDK cannot raise it.
+        run: |
+          set -e
+          echo "=== link command ==="
+          cat native/build/CMakeFiles/wrvk.dir/link.txt
+          echo "=== otool -L ==="
+          otool -L native/build/libwrvk.dylib
+          echo "=== lipo ==="
+          lipo -info native/build/libwrvk.dylib
+          echo "=== load commands (platform/version, verbose) ==="
+          otool -lv native/build/libwrvk.dylib | grep -B1 -A5 -E "LC_BUILD_VERSION|LC_VERSION_MIN"
+          file native/build/libwrvk.dylib
+          lipo -info native/build/libwrvk.dylib | grep -q arm64 || { echo "not arm64"; exit 1; }
+          otool -l native/build/libwrvk.dylib | grep -Eq "platform (MACOS|1)" \
+            || { echo "not a macOS-platform dylib (see the load commands above)"; exit 1; }
+          otool -l native/build/libwrvk.dylib | grep -A3 "LC_BUILD_VERSION" | grep -q "minos 15.0" \
+            || { echo "minimum OS is not 15.0 (deployment target drift)"; exit 1; }
+          if otool -L native/build/libwrvk.dylib | grep -q "UIKit\|Foundation.framework"; then
+            echo "iOS frameworks leaked into the macOS build"; exit 1
+          fi
 
       - name: Upload library
         uses: actions/upload-artifact@v4

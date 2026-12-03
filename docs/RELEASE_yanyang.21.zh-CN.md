@@ -55,6 +55,8 @@ yanyang.19 引入的多实例合批渲染在 VulkanMod（含 Beryl 光影）、R
 
 发行流程要求来源是 `1.21.x` 上成功的完整原生 push 构建，并核对其源码 SHA。四个发行 JAR 必须包含与该运行原生产物逐字节一致的八份平台库及六个 shader；release tag 指向该构建的源码提交，而不是后续发布配置提交。
 
+**macOS arm64 原生库的构建方式变更（基础设施，非代码）**：GitHub 托管的 arm64 macOS runner 连续多次（本版准备期间共 4 次，均排队 15 分钟后以“未被 runner 获取 / 容量限制”被平台取消）无法分配，而发行验证器强制要求该 job 成功。`macos-arm64` 现改为在 Intel macOS runner 上交叉编译（`-arch arm64`，与既有 iOS job 同机制），产出仍是 arm64 Mach-O，并由新增的校验步骤强制：`lipo` 为 arm64、`otool` 平台为 macOS、最低系统版本 `minos 15.0`（与此前原生构建规格一致）、无 iOS 框架泄漏。权衡：该平台的 `ctest` 不再在 CI 中运行（Intel 主机无法执行 arm64 二进制）；同一 C++/Rust 源码的原生测试仍在 Linux x64/arm64 上运行，且原生库源码自 yanyang.20 以来未改动。job 名与产物名不变。
+
 ## 使用与验证边界
 
 - 根据 Minecraft 版本和加载器选择对应的 JAR，替换旧版模组文件，避免同时保留多个 MTR-Yanyang 版本。
