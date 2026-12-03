@@ -364,8 +364,8 @@ jobs:
           # repository as tsc-1.21.x — every TSC change is a real commit on
           # that branch, so there is no patch to apply at build time.
           repository: BugQuantumCore/MTR-Yanyang
-          # Audited passenger lifecycle fixes; immutable for reproducible builds.
-          ref: '601876836d8eb4fdf010c6a2ff969dda8ee19b72'
+          # Audited passenger lifecycle fixes + simulation-core stability audit (yanyang.21); immutable for reproducible builds.
+          ref: '8713f624dbe2a2708d841ba3e902dcf4e72e5eb5'
           path: Transport-Simulation-Core
 
       - name: Download natives

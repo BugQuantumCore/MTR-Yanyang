@@ -3,6 +3,7 @@ package org.mtr.client;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 /**
  * Detects whether <a href="https://github.com/xCollateral/VulkanMod">VulkanMod</a> is driving the renderer.
@@ -61,6 +62,22 @@ public final class VulkanCompat {
          * package) is installed. Probed once like every other class-presence check.
          */
         private static volatile boolean irisPresent = detectIris();
+        /**
+         * Iris's public {@code IrisApiV0.getInstance()} accessor, resolved once for the
+         * {@code net.irisshaders} lineage first and the legacy {@code net.coderbot} package
+         * second. {@code null} when Iris is not installed or its API cannot be resolved.
+         */
+        @Nullable
+        private static final Method IRIS_API_GET_INSTANCE = resolveIrisApiGetInstance();
+        /**
+         * {@code IrisApiV0#isShaderpackInUse()} (boolean) — or, on builds naming it
+         * {@code getShaderpackInUse()}, the {@code String} variant where {@code null} means no
+         * pack. {@code null} when unresolvable.
+         */
+        @Nullable
+        private static final Method IRIS_SHADERPACK_IN_USE = resolveIrisShaderpackInUse();
+        /** Latched when the runtime probe threw once: later calls skip the reflective path. */
+        private static volatile boolean irisProbeFailed;
         /**
          * Beryl's runtime "the shader pipeline is driving this frame" flag — the
          * package-private static boolean
@@ -188,14 +205,79 @@ public final class VulkanCompat {
         }
 
         /**
-         * @return {@code true} when an Iris-family shader pipeline (Iris, or a port keeping
-         *         the old {@code net.coderbot} package) is installed. Under a shader pack every
-         *         draw call pays a pipeline dispatch, so multi-instance batching stays enabled;
-         *         on plain OpenGL it does not pay for itself (see
-         *         {@code MainRenderer#isMultiInstanceBatchingBeneficial}).
+         * @return {@code true} when an Iris-family mod (Iris, or a port keeping the old
+         *         {@code net.coderbot} package) is installed — regardless of whether a shader
+         *         pack is loaded. Render-path decisions want
+         *         {@link #isIrisShaderPackActive()} instead: Iris without a pack is a
+         *         pass-through to vanilla OpenGL.
          */
         public static boolean isIrisPresent() {
                 return irisPresent;
+        }
+
+        @Nullable
+        private static Method resolveIrisApiGetInstance() {
+                for (final String className : new String[]{"net.irisshaders.iris.api.v0.IrisApiV0", "net.irisshaders.iris.api.impl.IrisApiV0Impl", "net.coderbot.iris.api.v0.IrisApiV0", "net.coderbot.iris.api.impl.IrisApiV0Impl"}) {
+                        try {
+                                return Class.forName(className, false, VulkanCompat.class.getClassLoader()).getMethod("getInstance");
+                        } catch (ClassNotFoundException | LinkageError | NoSuchMethodException | RuntimeException ignored) {
+                                // try the next lineage / implementation class
+                        }
+                }
+                return null;
+        }
+
+        @Nullable
+        private static Method resolveIrisShaderpackInUse() {
+                for (final String className : new String[]{"net.irisshaders.iris.api.v0.IrisApiV0", "net.coderbot.iris.api.v0.IrisApiV0"}) {
+                        try {
+                                final Class<?> apiClass = Class.forName(className, false, VulkanCompat.class.getClassLoader());
+                                for (final String methodName : new String[]{"isShaderpackInUse", "isShaderPackInUse", "getShaderpackInUse", "getShaderPackInUse"}) {
+                                        try {
+                                                return apiClass.getMethod(methodName);
+                                        } catch (NoSuchMethodException ignored) {
+                                                // try the next spelling
+                                        }
+                                }
+                        } catch (ClassNotFoundException | LinkageError | RuntimeException ignored) {
+                                // try the next lineage
+                        }
+                }
+                return null;
+        }
+
+        /**
+         * @return {@code true} when an Iris-family mod is installed <b>and</b> a shader pack is
+         *         actually loaded — the state in which every draw round-trips Iris's pipeline
+         *         dispatch, so the renderer keeps the multi-instance batching and the
+         *         per-draw {@code drawWithShader} contract. Iris installed with no pack loaded
+         *         is a pass-through to vanilla OpenGL and is treated as plain GL (the upstream
+         *         draw path, which is cheaper there). Re-evaluated on every call — the pack is
+         *         toggled at runtime from Iris's own menu. Unknown Iris builds whose API cannot
+         *         be resolved, or a probe that throws, read as active (conservative).
+         */
+        public static boolean isIrisShaderPackActive() {
+                if (!irisPresent) {
+                        return false;
+                }
+                if (irisProbeFailed || IRIS_API_GET_INSTANCE == null || IRIS_SHADERPACK_IN_USE == null) {
+                        return true;
+                }
+                try {
+                        final Object api = IRIS_API_GET_INSTANCE.invoke(null);
+                        if (api == null) {
+                                return false;
+                        }
+                        final Object inUse = IRIS_SHADERPACK_IN_USE.invoke(api);
+                        if (inUse instanceof Boolean booleanValue) {
+                                return booleanValue;
+                        }
+                        // getShaderpackInUse(): the pack name, or null when none is loaded
+                        return inUse != null;
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+                        irisProbeFailed = true;
+                        return true;
+                }
         }
 
         /**

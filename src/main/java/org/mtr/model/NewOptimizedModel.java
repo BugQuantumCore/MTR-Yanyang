@@ -2,6 +2,7 @@ package org.mtr.model;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
+import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -314,12 +315,18 @@ public final class NewOptimizedModel {
         }
 
         /**
-         * Issue the draw call for this mesh.
+         * Issue the draw call for this mesh through {@code VertexBuffer#drawWithShader}.
+         *
+         * <p>This is the full-contract path every backend can rely on: it applies the whole
+         * default uniform set per draw and, under VulkanMod, binds the shader's current
+         * pipeline. The renderer uses it whenever a translated or redirected pipeline drives
+         * the frame (VulkanMod, Beryl, Radiance, an Iris-family shader pack). On plain OpenGL
+         * the drain pairs {@link #begin} with {@link #renderBound} instead — see there.</p>
          *
          * @param matrix4f        the per-instance model matrix (the pose, without the camera view)
          * @param lightMultiplier brightness scale in {@code [0, 1]}; {@code 1} for full-bright stages
          * @param shaderProgram   the active shader (set by the render layer's state setup), may be {@code null} during reload
-         */
+        */
 //? if >= 1.21.4 {
         public void render(Matrix4f matrix4f, float lightMultiplier, @Nullable CompiledShaderProgram shaderProgram) {
 //? } else {
@@ -357,6 +364,66 @@ public final class NewOptimizedModel {
                                 VertexBuffer.unbind();
                                 RenderSystem.setShaderColor(SAVED_COLOR_SCRATCH[0], SAVED_COLOR_SCRATCH[1], SAVED_COLOR_SCRATCH[2], SAVED_COLOR_SCRATCH[3]);
                         }
+                }
+        }
+
+        /**
+         * Bind this mesh's vertex buffer and initialise the shader's default uniforms once for a
+         * run of {@link #renderBound} draws — the upstream 4.1.x group-level setup.
+         *
+         * <p>Plain OpenGL is the one renderer where nothing has to be re-derived per draw: the
+         * layer's {@code setupRenderState} has already selected the shader, and the frame-level
+         * uniforms (projection, fog, screen size, samplers) are the same for every instance of
+         * the group. Doing them once per (model, stage) group and leaving only the two
+         * per-instance uniforms to {@link #renderBound} is exactly what upstream does; routing
+         * every instance through {@link #render} instead costs a bind, the full default uniform
+         * set, a sampler pass and two colour writes <em>per instance</em> — on a busy network
+         * that is tens of thousands of redundant GL calls per frame for no visual difference.
+         * VulkanMod, Beryl and Radiance keep {@link #render}: there the per-draw pipeline
+         * binding inside {@code drawWithShader} is what makes the draw land in the right
+         * pipeline at all.</p>
+         *
+         * <p>Must be paired with one or more {@link #renderBound} calls and followed by
+         * {@code VertexBuffer.unbind()} (the drain does both in its {@code finally}).</p>
+         */
+//? if >= 1.21.4 {
+        public void begin(@Nullable CompiledShaderProgram shaderProgram) {
+//? } else {
+        /*public void begin(@Nullable ShaderInstance shaderProgram) {
+//
+*///? }
+                if (vertexBuffer != null && shaderProgram != null) {
+                        vertexBuffer.bind();
+                        shaderProgram.setDefaultUniforms(drawMode, RenderSystem.getModelViewMatrix(), RenderSystem.getProjectionMatrix(), Minecraft.getInstance().getWindow());
+                        shaderProgram.apply();
+                }
+        }
+
+        /**
+         * Issue one draw after {@link #begin} bound the buffer and primed the default uniforms
+         * for this group: only the model-view and the colour modulator change per instance, so
+         * only those two uniforms are written before the bare {@code VertexBuffer#draw()}.
+         * Plain-OpenGL counterpart of {@link #render}; same arguments.
+         */
+//? if >= 1.21.4 {
+        public void renderBound(Matrix4f matrix4f, float lightMultiplier, @Nullable CompiledShaderProgram shaderProgram) {
+//? } else {
+        /*public void renderBound(Matrix4f matrix4f, float lightMultiplier, @Nullable ShaderInstance shaderProgram) {
+//
+*///? }
+                if (vertexBuffer != null && shaderProgram != null) {
+                        if (shaderProgram.MODEL_VIEW_MATRIX != null) {
+                                MODEL_VIEW_SCRATCH.set(RenderSystem.getModelViewMatrix()).mul(matrix4f);
+                                shaderProgram.MODEL_VIEW_MATRIX.set(MODEL_VIEW_SCRATCH);
+                                shaderProgram.MODEL_VIEW_MATRIX.upload();
+                        }
+                        if (shaderProgram.COLOR_MODULATOR != null) {
+                                // The light multiplier goes straight into the uniform — no RenderSystem
+                                // colour save/restore, because nothing else reads the colour on this path.
+                                shaderProgram.COLOR_MODULATOR.set(colorModulatorFor(lightMultiplier));
+                                shaderProgram.COLOR_MODULATOR.upload();
+                        }
+                        vertexBuffer.draw();
                 }
         }
 

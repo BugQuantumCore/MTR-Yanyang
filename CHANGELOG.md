@@ -5,6 +5,9 @@ Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previousl
 ## 4.1.0-beta-2.yanyang.21 (2026-12-03)
 
 - 修复纯 OpenGL 环境下的严重卡顿（相对原版 4.1.x 的帧率回归，yanyang.19 引入）：多实例合批在 VulkanMod/Beryl/Radiance/Iris 管线下是赚的，但在纯 GL 下每帧在 CPU 重写并重传全部合批顶点——繁忙线路网络下每帧数 MB。合批现在按渲染后端门控，纯 GL 回退原版逐实例直绘；另附一批渲染线程开销削减（整车距离早退、流式分配消除、桶级缓冲查找、静止车厢与电梯扫描去抖）。
+- 纯 OpenGL 下模型直绘恢复原版 4.1.x 的组级 uniform 设置（`NewOptimizedModel#begin` + `#renderBound`）：帧级 uniform（投影、雾、屏幕尺寸、采样器）每个 (模型, 图层) 组只设一次，每实例仅写模型视图与颜色调制两个 uniform 后裸绘制。此前每个实例都走 `drawWithShader` 全量重设，繁忙网络下每帧数万次冗余 GL 调用——这是合批之外第二处纯 GL 帧率回退。VulkanMod / Beryl / Radiance / Iris+光影包仍走 `drawWithShader`（逐绘制管线绑定是这些后端正确渲染的前提）。
+- Iris 探测改为运行时判定光影包是否实际加载（`VulkanCompat#isIrisShaderPackActive`，经 Iris 公开 API `IrisApiV0`）：Iris 已安装但未加载光影包时是原版 OpenGL 透传，现按纯 GL 处理（与原版同路径、更快）；加载光影包后才启用合批与 `drawWithShader`。
+- 模拟核心（TSC）依赖升级至 `8713f62`：含此前已验证的 TSC 全仓稳定性审计（模拟步逐实体隔离、坏车辆/路径数据不再冻结整个维度、保存文件 O(n) 写入 + 原子替换、`circularClamp` O(1) 等）；与原版 TSC 热路径逐项对照无每 tick 回退。
 - 全仓库稳定性审计落地（16 文件）：单个坏模型/坏资源/坏声音配置不再中断整帧渲染或整个资源包加载；电梯无当前楼层、坏损列车网络数据、未知包 id 等边界不再崩溃渲染线程；HTTP 连接加超时。
 
 ## 4.1.0-beta-2.yanyang.20 (2026-11-27)

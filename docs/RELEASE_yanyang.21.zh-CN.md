@@ -6,10 +6,33 @@
 
 yanyang.19 引入的多实例合批渲染在 VulkanMod（含 Beryl 光影）、Radiance 与 Iris + 光影包管线下每次绘制都要往返一次管线分发，合并重放是净赚；但在**纯 OpenGL** 下，原版 MTR 的逐实例静态 VBO 直绘 + 单次 uniform 上传近乎免费，而合批把每个排队网格的全部实例在 CPU 上逐顶点重写进共享缓冲并整体重新上传——繁忙线路网络（大量轨道段、整列车共享的部件、逐车厢脚本模块）意味着每帧数 MB 的顶点写入与显存传输。这构成相对原版 4.1.x 的帧率回归（用户实测 ≤25 FPS、原版流畅），本版本修复：
 
-- **合批按渲染后端门控**（`MainRenderer#isMultiInstanceBatchingBeneficial`）：仅 VulkanMod / Beryl / Radiance / Iris（含旧 `net.coderbot` 包的移植版）驱动帧时启用；纯 GL 回退到与原版一致的逐实例直绘——实测最快配置。Iris 检测为一次性类探测，与其他兼容探测一致。
+- **合批按渲染后端门控**（`MainRenderer#isMultiInstanceBatchingBeneficial`）：仅 VulkanMod / Beryl / Radiance / Iris 驱动帧时启用；纯 GL 回退到与原版一致的逐实例直绘——实测最快配置。Iris 判定为运行时光影包探测（见下），不是单纯的类存在探测。
+- **组级 uniform 路径**（`NewOptimizedModel#begin` + `#renderBound`，纯 GL 专属）：这是合批之外第二处纯 GL 帧率回退。合批关掉后，直绘路径仍把每个实例送进 `drawWithShader`——它为每次绘制重设整套默认 uniform（投影、雾、屏幕尺寸、线宽、采样器）再绘制；原版 4.1.x 则是每个 (模型, 图层) 组 `begin` 一次全量设置，每实例只写模型视图与颜色调制两个 uniform 后裸 `draw()`。繁忙网络每帧数千次实例绘制 × 每次约 25 次冗余 GL 调用 = 每帧数万到十余万次纯浪费。纯 GL 现在走原版路径（逐字照搬其调用序列）；VulkanMod / Beryl / Radiance / Iris+光影包保留 `drawWithShader`，因为逐绘制的管线绑定是这些后端正确渲染的前提（yanyang.11 之前的“列车模型渲染错误”正是裸绘制造成的）。
 - 同帧批量落地一批渲染线程开销削减（见下），多数路径快于原版。
 
-## 渲染线程开销削减
+## Iris 精确探测
+
+`VulkanCompat#isIrisShaderPackActive` 通过 Iris 公开 API（`IrisApiV0#getInstance` + `isShaderpackInUse`，兼容 `net.irisshaders` / 旧 `net.coderbot` 包名与方法名大小写变体）在运行时判定**光影包是否实际加载**，每帧一次：
+
+- 已加载光影包 → 翻译管线，启用合批与 `drawWithShader`（与 yanyang.20 行为一致）。
+- 已安装但未加载光影包 → 原版 OpenGL 透传，按纯 GL 处理（原版绘制路径，更快）。此前该配置会被当作翻译管线而变慢于原版。
+- API 无法解析或探测抛异常（未知 Iris 构建）→ 保守视为已加载；异常一次性向锁存，不走反复反射。
+
+## 模拟核心（TSC）依赖升级
+
+构建工作流钉住的 TSC 提交由 `6018768` 升级到 `8713f624dbe2a2708d841ba3e902dcf4e72e5eb5`（`tsc-1.21.x`），带入已验证的 TSC 全仓稳定性审计：模拟步逐实体隔离（单个坏车辆 / 路径 / 电梯不再冻结整个维度的 HTTP 与消息队列）、路径外车辆返回车库、发车频率 / 加速度 / 种群等除零与无界循环守卫、`circularClamp` O(1)、保存文件 O(n) 写入 + 临时文件原子替换、HTTP 请求体 4MB 上限与 500 响应。与原版 TSC（上游自分叉以来仅有依赖更新机器人提交）逐项对照：`RailMath` 非 easing 插值热路径逐行一致，新增的 easing 曲线仅对使用新轨道形状的线路走预计算采样表；`Simulator` / `Vehicle` / `Passenger` / `Siding` 的变更均为 O(1) 守卫或异常隔离，无每 tick 回退。
+
+## 三环境对照结论（fork vs 原版 4.1.x）
+
+| 环境 | 原版 4.1.x | 本版 fork |
+|---|---|---|
+| 纯 OpenGL | 组级 `begin` + 每实例 2 uniform；无合批；每帧 `putAll` 全量拷贝渲染队列；电梯每帧重建模型与井道扫描；无整车早退 | 与原版相同的组级绘制路径（合批关闭）+ 桶级 `getBuffer` + 队列交换复用 + 电梯/碰撞箱/早退缓存；流式分配消除 |
+| VulkanMod（无光影） | 裸 `draw()`，管线可能陈旧（渲染错乱）；每实例 GL 翻译往返 | 原生 wrvk 录制器：车辆/轨道模型零 Java 逐绘制数学、零 GL 调用；无原生网格的模型走 `drawWithShader` 保证管线正确 |
+| Beryl / Radiance / Iris+光影包 | 渲染错乱或不可见（管线不被重定向 / 未被捕获）；每实例逐绘制 | 合批（≥3 实例的小网格合并为每桶一次绘制）+ `drawWithShader` / 捕获路径，正确且绘制次数大减 |
+
+此外 fork 修复了上游遗留的 `WorkerThread` 每 ~101 帧泄漏一个永不退出的剔除线程的问题（长会话越来越卡）。
+
+## 渲染线程开销削减（与合批门控同批落地）
 
 - **整车距离早退**：一次头部位姿插值即可证明整列出界（Manhattan 距离 + 2 倍编组长度保守界），出界列车不再计算逐转向架平滑位置。乘坐中的列车永不早退。
 - **流式分配消除**：逐车构建变换列表的嵌套 stream 流水线（每 12 节编组每帧 ~25 次分配）改为普通循环，产物一致。
@@ -26,7 +49,7 @@ yanyang.19 引入的多实例合批渲染在 VulkanMod（含 Beryl 光影）、R
 
 ## 与上游 4.1.x 的关系
 
-原版 MTR 视为已停止维护。本 fork 的纯 GL 绘制路径现在与上游 4.1.x 行为一致，并在 CURRENT_RENDERS 帧间复用、轨道渲染距离裁剪、Matrix4f/颜色表摊销等处快于上游。审计同时修复了上游遗留的 stream 分配churn 与整车早退缺失（见 `docs/PERFORMANCE.md` 更新标注）。
+原版 MTR 视为已停止维护。本 fork 的纯 GL 绘制路径现在与上游 4.1.x 逐字一致（组级 uniform 设置 + 每实例两个 uniform），并在 CURRENT_RENDERS 帧间复用、轨道渲染距离裁剪、电梯模型与路径缓存、整车距离早退、Matrix4f/颜色表摊销等处快于上游。审计同时修复了上游遗留的 stream 分配 churn 与整车早退缺失（见 `docs/PERFORMANCE.md` 更新标注）。
 
 ## 发布检查
 
@@ -35,5 +58,5 @@ yanyang.19 引入的多实例合批渲染在 VulkanMod（含 Beryl 光影）、R
 ## 使用与验证边界
 
 - 根据 Minecraft 版本和加载器选择对应的 JAR，替换旧版模组文件，避免同时保留多个 MTR-Yanyang 版本。
-- 本次 GL 帧率修复的核心判断（合批在逐分发管线下有利、在直连 GL 下有害）来自渲染路径的结构分析；未做真实 GPU 帧时间基准，不能据此承诺具体 FPS 数值，请在实机验证。
-- VulkanMod / Beryl / Radiance / Iris 下的合批行为与 yanyang.20 一致，无变化。
+- 本次 GL 帧率修复的核心判断（合批在逐分发管线下有利、在直连 GL 下有害；每实例 `drawWithShader` 全量 uniform 在纯 GL 下是纯浪费）来自渲染路径与原版源码的结构对照；未做真实 GPU 帧时间基准，不能据此承诺具体 FPS 数值，请在实机验证。
+- VulkanMod / Beryl / Radiance / Iris+光影包下的合批行为与 yanyang.20 一致，无变化；Iris 已安装但未加载光影包时改为纯 GL 路径（与原版一致）。

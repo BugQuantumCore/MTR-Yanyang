@@ -2,6 +2,7 @@ package org.mtr.render;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import lombok.Getter;
@@ -526,9 +527,14 @@ public class MainRenderer {
          * replayed as degenerate quads) and a multi-megabyte buffer re-upload — the direct
          * per-instance path is several times cheaper there. Plain GL therefore keeps the
          * upstream draw behaviour, which is also the fastest configuration measured.</p>
+         *
+         * <p>This predicate is also the exact complement of "plain GL": Iris installed with no
+         * shader pack loaded is a pass-through to vanilla OpenGL and reads as plain GL here,
+         * so both the batching decision and the direct-draw path choice come from this one
+         * probe per frame.</p>
          */
         private static boolean isMultiInstanceBatchingBeneficial() {
-                return org.mtr.client.VulkanCompat.isVulkanModActive() || org.mtr.client.VulkanCompat.isBerylActive() || org.mtr.client.VulkanCompat.isRadianceActive() || org.mtr.client.VulkanCompat.isIrisPresent();
+                return org.mtr.client.VulkanCompat.isVulkanModActive() || org.mtr.client.VulkanCompat.isBerylActive() || org.mtr.client.VulkanCompat.isRadianceActive() || org.mtr.client.VulkanCompat.isIrisShaderPackActive();
         }
 
         private static boolean isQuadBasedQueuedLayer(QueuedRenderLayer queuedRenderLayer) {
@@ -636,6 +642,13 @@ public class MainRenderer {
                 // and this used to be re-evaluated for every model × stage of the frame).
                 final boolean batchingBeneficial = isMultiInstanceBatchingBeneficial();
                 final boolean lightStagesNeedNewEntity = org.mtr.client.VulkanCompat.isVulkanModActive();
+                // Plain OpenGL = no translated or redirected pipeline anywhere: exactly the
+                // complement of the batching predicate above, so the two decisions can never
+                // disagree about the renderer driving this frame. Only there may the direct-draw
+                // path use the upstream group-level uniform setup (NewOptimizedModel#begin +
+                // #renderBound); every other renderer needs the per-draw drawWithShader contract
+                // (see NewOptimizedModel#render).
+                final boolean plainGlDraws = !batchingBeneficial;
                 // Native Vulkan pipeline (protocol v2): models built through the exchange
                 // carry a native mesh; their draws are queued into the shared-memory frame
                 // slot as RAW pose matrices + the RAW packed lightmap int, and the C++ side
@@ -664,7 +677,7 @@ public class MainRenderer {
                 try {
                         modelRenders.forEach((newOptimizedModel, modelsForRenderStage) -> modelsForRenderStage.forEach((renderStage, renderDetails) -> {
                                 try {
-                                        renderModelEntries(matrixStack, nativeRecorder, berylActive, batchingBeneficial, lightStagesNeedNewEntity, newOptimizedModel, renderStage, renderDetails, offset);
+                                        renderModelEntries(matrixStack, nativeRecorder, berylActive, batchingBeneficial, plainGlDraws, lightStagesNeedNewEntity, newOptimizedModel, renderStage, renderDetails, offset);
                                 } catch (Throwable t) {
                                         // The direct VBO path and the native queue have no per-draw guard of
                                         // their own; without this a single broken model (disposed buffer,
@@ -681,7 +694,7 @@ public class MainRenderer {
                 }
         }
 
-        private static void renderModelEntries(PoseStack matrixStack, @Nullable NativeFrameRecorder nativeRecorder, boolean berylActive, boolean batchingBeneficial, boolean lightStagesNeedNewEntity, NewOptimizedModel newOptimizedModel, RenderStage renderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> renderDetails, Vec3 offset) {
+        private static void renderModelEntries(PoseStack matrixStack, @Nullable NativeFrameRecorder nativeRecorder, boolean berylActive, boolean batchingBeneficial, boolean plainGlDraws, boolean lightStagesNeedNewEntity, NewOptimizedModel newOptimizedModel, RenderStage renderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> renderDetails, Vec3 offset) {
                 final org.mtr.nativeobj.NativeModel nativeModel = newOptimizedModel.getNativeModel();
                 if (nativeRecorder != null && nativeModel != null) {
                         renderDetails.forEach(renderDetailsEntry -> {
@@ -781,25 +794,49 @@ public class MainRenderer {
                 // and the pose stack one push deeper for everything drawn afterwards.
                 renderLayer.setupRenderState();
                 try {
-                        renderDetails.forEach(renderDetailsEntry -> {
-                                renderDetailsEntry.left().transform(matrixStack, offset);
-                                // Per-draw dimming travels through ColorModulator. While Beryl drives
-                                // the frame the multiplier is pinned at 1: the packed/15 formula below
-                                // degenerates to 1 in almost every lit scene anyway, but it hits
-                                // exact 0 in fully dark ones (block 0, sky 0) — multiplying
-                                // ColorModulator to 0 erases everything Beryl's own lighting just
-                                // computed (ambient, GGX direct light, shadow occlusion) and leaves
-                                // pitch-black silhouettes. With the corrected per-stage Beryl bake
-                                // (VulkanCompat#staticModelBakedLight) the division of labour under Beryl
-                                // is: the shader pack owns the light, the colour modulator stays neutral.
-                                final float lightMultiplier = renderStage.isFullBrightness || berylActive ? 1 : (float) renderDetailsEntry.rightInt() / 0xF;
-                                try {
-                                        newOptimizedModel.render(matrixStack.last().pose(), lightMultiplier, RenderSystem.getShader());
-                                } finally {
-                                        matrixStack.popPose();
-                                }
-                        });
+                        if (plainGlDraws) {
+                                // Plain OpenGL takes the upstream 4.1.x path: bind the mesh and prime
+                                // the default uniforms ONCE per (model, stage) group, then write only
+                                // the model-view and colour modulator per instance before the bare
+                                // draw. drawWithShader per instance re-derived the projection, fog,
+                                // screen-size and sampler state for every single car part and rail
+                                // segment — tens of thousands of redundant GL calls per frame on a
+                                // busy network — for a per-draw pipeline binding plain GL never had
+                                // any use for. The bound VAO is released with the layer state.
+                                newOptimizedModel.begin(RenderSystem.getShader());
+                                renderDetails.forEach(renderDetailsEntry -> {
+                                        renderDetailsEntry.left().transform(matrixStack, offset);
+                                        final float lightMultiplier = renderStage.isFullBrightness ? 1 : (float) renderDetailsEntry.rightInt() / 0xF;
+                                        try {
+                                                newOptimizedModel.renderBound(matrixStack.last().pose(), lightMultiplier, RenderSystem.getShader());
+                                        } finally {
+                                                matrixStack.popPose();
+                                        }
+                                });
+                        } else {
+                                renderDetails.forEach(renderDetailsEntry -> {
+                                        renderDetailsEntry.left().transform(matrixStack, offset);
+                                        // Per-draw dimming travels through ColorModulator. While Beryl drives
+                                        // the frame the multiplier is pinned at 1: the packed/15 formula below
+                                        // degenerates to 1 in almost every lit scene anyway, but it hits
+                                        // exact 0 in fully dark ones (block 0, sky 0) — multiplying
+                                        // ColorModulator to 0 erases everything Beryl's own lighting just
+                                        // computed (ambient, GGX direct light, shadow occlusion) and leaves
+                                        // pitch-black silhouettes. With the corrected per-stage Beryl bake
+                                        // (VulkanCompat#staticModelBakedLight) the division of labour under Beryl
+                                        // is: the shader pack owns the light, the colour modulator stays neutral.
+                                        final float lightMultiplier = renderStage.isFullBrightness || berylActive ? 1 : (float) renderDetailsEntry.rightInt() / 0xF;
+                                        try {
+                                                newOptimizedModel.render(matrixStack.last().pose(), lightMultiplier, RenderSystem.getShader());
+                                        } finally {
+                                                matrixStack.popPose();
+                                        }
+                                });
+                        }
                 } finally {
+                        if (plainGlDraws) {
+                                VertexBuffer.unbind();
+                        }
                         renderLayer.clearRenderState();
                 }
         }

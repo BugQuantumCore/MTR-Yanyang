@@ -30,6 +30,21 @@
 > lift path cache expiry spread (was: every lift's recursive shaft scan in the same
 > frame, every 2 s). §3.1 (MODEL_RENDERS churn) was evaluated and deliberately deferred
 > — the per-frame allocation is ~µs-scale, not worth the structural risk.
+>
+> **Update (yanyang.21 review)** — a second plain-GL regression was found by diffing
+> the draw path against upstream line by line: with the batching off, every direct
+> instance still went through `VertexBuffer#drawWithShader`, which re-applies the whole
+> default uniform set (projection, fog, screen size, line width, samplers) per draw,
+> plus a bind/unbind and two `RenderSystem.setShaderColor` writes. Upstream does the
+> default uniforms ONCE per (model, stage) group (`begin`) and writes only MODEL_VIEW
+> and COLOR_MODULATOR per instance before a bare `draw()`. Plain GL now runs exactly
+> that (`NewOptimizedModel#begin` + `#renderBound`, gated by the same predicate as the
+> batching, inverted); VulkanMod / Beryl / Radiance / Iris-with-a-pack keep
+> `drawWithShader` because its per-draw pipeline binding is a correctness requirement
+> there. The Iris input to that predicate now probes `IrisApiV0` at runtime for whether
+> a shader pack is actually loaded — Iris installed with no pack is a vanilla-GL
+> pass-through and was previously (slower than upstream) treated as a translated
+> pipeline. The same predicate drives both decisions, so they cannot disagree.
 
 ---
 
