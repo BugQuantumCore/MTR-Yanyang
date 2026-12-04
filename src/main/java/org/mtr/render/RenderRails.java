@@ -230,6 +230,8 @@ public final class RenderRails implements IGui {
                                 }
                         }
                 }
+
+                BakedRailRenderer.endFrame(clientWorld);
         }
 
         public static boolean isHoldingRailRelated(LocalPlayer clientPlayerEntity) {
@@ -261,6 +263,14 @@ public final class RenderRails implements IGui {
         }
 
         private static void renderRailStandard(ClientLevel clientWorld, Rail rail, float yOffset, RenderState renderState, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2) {
+                // Static geometry of a rail in its normal state comes from the per-rail bake
+                // (BakedRailRenderer): one draw per (texture, stage) instead of re-deriving every
+                // half-block quad and every repeated model instance each frame. Everything that
+                // depends on the held tool (coloured / flashing rails) keeps the dynamic path.
+                if (renderState == RenderState.NORMAL && BakedRailRenderer.render(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2)) {
+                        return;
+                }
+
                 // Render rail models
                 final boolean[] renderType = {false, false}; // render default rail, rendered something
                 for (final String style : rail.getStyles()) {

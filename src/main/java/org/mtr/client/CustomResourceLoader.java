@@ -128,6 +128,10 @@ public class CustomResourceLoader {
         // NewOptimizedModel); close them too before the caches below drop every
         // Java reference — same leak safety as the native free above.
         org.mtr.model.NewOptimizedModel.releaseAll();
+        // Rail bakes hold GL buffers built from the previous loader set (and the rail
+        // resources themselves are recreated below); drop them so the next frame re-bakes
+        // against the new models. Closing is idempotent after the release above.
+        org.mtr.render.BakedRailRenderer.invalidate();
                 MINECRAFT_MODEL_RESOURCES.clear();
                 MINECRAFT_TEXTURE_RESOURCES.clear();
                 RESOURCE_CACHE.clear();

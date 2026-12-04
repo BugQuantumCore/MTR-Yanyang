@@ -320,8 +320,9 @@ public final class NewOptimizedModel {
          * <p>This is the full-contract path every backend can rely on: it applies the whole
          * default uniform set per draw and, under VulkanMod, binds the shader's current
          * pipeline. The renderer uses it whenever a translated or redirected pipeline drives
-         * the frame (VulkanMod, Beryl, Radiance, an Iris-family shader pack). On plain OpenGL
-         * the drain pairs {@link #begin} with {@link #renderBound} instead — see there.</p>
+         * the frame (VulkanMod, Beryl, Radiance). On plain OpenGL — including under Iris, whose
+         * wrapped programs keep the vanilla uniform contract — the drain pairs {@link #begin}
+         * with {@link #renderBound} instead; see there.</p>
          *
          * @param matrix4f        the per-instance model matrix (the pose, without the camera view)
          * @param lightMultiplier brightness scale in {@code [0, 1]}; {@code 1} for full-bright stages
@@ -381,7 +382,8 @@ public final class NewOptimizedModel {
          * that is tens of thousands of redundant GL calls per frame for no visual difference.
          * VulkanMod, Beryl and Radiance keep {@link #render}: there the per-draw pipeline
          * binding inside {@code drawWithShader} is what makes the draw land in the right
-         * pipeline at all.</p>
+         * pipeline at all. Iris needs no such binding — its programs extend the vanilla
+         * shader classes, so this upstream path is exact under a shader pack too.</p>
          *
          * <p>Must be paired with one or more {@link #renderBound} calls and followed by
          * {@code VertexBuffer.unbind()} (the drain does both in its {@code finally}).</p>

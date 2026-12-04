@@ -19,6 +19,9 @@ import org.mtr.core.tool.Utilities;
 import org.mtr.core.tool.Vector;
 import org.mtr.registry.Items;
 
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+
 import java.util.function.Consumer;
 
 public class RenderVehicleHelper {
@@ -27,6 +30,27 @@ public class RenderVehicleHelper {
 	private static final int CHECK_DOOR_RADIUS_XZ = 1;
 	private static final int CHECK_DOOR_RADIUS_Y = 2;
 	private static final double RIDE_STEP_THRESHOLD = 0.75;
+	/**
+	 * Memoised doorway scans for {@link #checkAndOpenNearbyDoors}. The scan walks ~45 block
+	 * states per doorway (platform blocks, unlocked PSD/APG doors) and used to run for every
+	 * doorway of every stopped car on every frame: a train waiting at a platform with its
+	 * doors open repeats a bit-identical scan tens of times per frame, and a busy terminal
+	 * with several trains in view made that tens of thousands of block lookups per frame.
+	 * The scan is a pure function of the doorway box and the car pose (both bit-stable while
+	 * a vehicle stands still), so the result is cached per exact input and refreshed at most
+	 * every {@value #DOOR_SCAN_TTL_MILLIS} ms to pick up world edits and door lock changes.
+	 * The door value itself is still pushed to every cached door block entity on every frame:
+	 * platform doors close themselves shortly after their last refresh.
+	 */
+	private static final Object2ObjectLinkedOpenHashMap<DoorScanKey, DoorScan> DOOR_SCAN_CACHE = new Object2ObjectLinkedOpenHashMap<>();
+	private static final long DOOR_SCAN_TTL_MILLIS = 500;
+	private static final int DOOR_SCAN_CACHE_LIMIT = 4096;
+
+	private record DoorScanKey(AABB doorway, double x, double y, double z, double yaw, double pitch, double roll) {
+	}
+
+	private record DoorScan(boolean canOpen, ObjectArrayList<BlockPos> doorPositions, long expiryTime) {
+	}
 
 	/**
 	 * Checks whether the doorway is near platform blocks, unlocked PSDs, or unlocked APGs.
@@ -103,9 +127,33 @@ public class RenderVehicleHelper {
 	 * @return whether the doorway is close to platform blocks, unlocked platform screen doors, or unlocked automatic platform gates
 	 */
 	public static boolean checkAndOpenNearbyDoors(AABB doorway, PositionAndRotation positionAndRotation, double doorValue) {
-		return canOpenDoors(doorway, positionAndRotation, (blockEntity) -> {
-			blockEntity.setDoorValue(doorValue);
-		});
+		final ClientLevel clientWorld = Minecraft.getInstance().level;
+		if (clientWorld == null) {
+			return false;
+		}
+
+		final DoorScanKey key = new DoorScanKey(doorway, positionAndRotation.position.x(), positionAndRotation.position.y(), positionAndRotation.position.z(), positionAndRotation.yaw, positionAndRotation.pitch, positionAndRotation.roll);
+		final long currentTimeMillis = System.currentTimeMillis();
+		DoorScan doorScan = DOOR_SCAN_CACHE.getAndMoveToFirst(key);
+		if (doorScan == null || currentTimeMillis >= doorScan.expiryTime()) {
+			final ObjectArrayList<BlockPos> doorPositions = new ObjectArrayList<>();
+			final boolean canOpen = canOpenDoors(doorway, positionAndRotation, blockEntity -> doorPositions.add(blockEntity.getBlockPos()));
+			doorScan = new DoorScan(canOpen, doorPositions, currentTimeMillis + DOOR_SCAN_TTL_MILLIS);
+			DOOR_SCAN_CACHE.putAndMoveToFirst(key, doorScan);
+			while (DOOR_SCAN_CACHE.size() > DOOR_SCAN_CACHE_LIMIT) {
+				DOOR_SCAN_CACHE.removeLast();
+			}
+		}
+
+		// Refresh every door found by the scan, hit or miss: a platform door closes itself
+		// shortly after its last refresh, so the value must keep flowing every frame. A door
+		// removed in the meantime simply fails the block entity lookup until the next scan.
+		for (int i = 0; i < doorScan.doorPositions().size(); i++) {
+			if (clientWorld.getBlockEntity(doorScan.doorPositions().get(i)) instanceof BlockPSDAPGDoorBase.BlockEntityBase doorBlockEntity) {
+				doorBlockEntity.setDoorValue(doorValue);
+			}
+		}
+		return doorScan.canOpen();
 	}
 
 	public static double getDoorBlockedAmount(AABB doorway, double playerX, double playerY, double playerZ) {

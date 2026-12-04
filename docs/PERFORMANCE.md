@@ -44,7 +44,30 @@
 > there. The Iris input to that predicate now probes `IrisApiV0` at runtime for whether
 > a shader pack is actually loaded — Iris installed with no pack is a vanilla-GL
 > pass-through and was previously (slower than upstream) treated as a translated
-> pipeline. The same predicate drives both decisions, so they cannot disagree.
+>
+> **Update (post-yanyang.21 log review)** — a user log (Iris 1.8.14 +
+> ComplementaryReimagined, Sodium 0.8.13, Voxy; 1.21.1 NeoForge) still showed stutter with
+> rails and trains in view, and a mis-rendered lift cabin. Three more items landed:
+>
+> - §3.10 rails are now **baked** (`BakedRailRenderer`). The remaining per-frame rail cost
+>   was not the culling but the re-derivation: a scheduled lambda plus two light lookups
+>   per half block, and a transform object, trigonometry, a light lookup and a model
+>   instance per model interval — tens of thousands per frame on a busy network, either
+>   drawn one by one or replayed vertex by vertex on the CPU. Static geometry is baked once
+>   per rail into GPU buffers (per-segment light in the vertices, staggered re-sample),
+>   with a per-frame bake budget, a vertex cap and LRU eviction.
+> - Door scans for stopped cars are memoised per exact input (`RenderVehicleHelper`): the
+>   ~45-block "is there a platform or an unlocked screen door here" scan used to repeat for
+>   every doorway of every stopped car every frame.
+> - Iris is treated like plain GL for the draw path. The per-instance `drawWithShader`
+>   contract only exists for VulkanMod/Beryl (translated or redirected pipelines); Iris
+>   extends the vanilla shader classes, so upstream's group-level uniform path is exact
+>   under it, and with that path the batching's CPU replay no longer pays for itself.
+>
+> The lift cabin offset was a port bug, not a performance item: `ModelLift1#renderPart`
+> overwrote the `ModelPart` position fields and dropped the authored `PartPose(0, 24, 0)`
+> that cancels the model's `(0, -1.5, 0)` translate, floating the whole cabin 1.5 blocks
+> above the riding floor.
 
 ---
 

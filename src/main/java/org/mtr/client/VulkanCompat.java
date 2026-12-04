@@ -248,13 +248,14 @@ public final class VulkanCompat {
 
         /**
          * @return {@code true} when an Iris-family mod is installed <b>and</b> a shader pack is
-         *         actually loaded — the state in which every draw round-trips Iris's pipeline
-         *         dispatch, so the renderer keeps the multi-instance batching and the
-         *         per-draw {@code drawWithShader} contract. Iris installed with no pack loaded
-         *         is a pass-through to vanilla OpenGL and is treated as plain GL (the upstream
-         *         draw path, which is cheaper there). Re-evaluated on every call — the pack is
-         *         toggled at runtime from Iris's own menu. Unknown Iris builds whose API cannot
-         *         be resolved, or a probe that throws, read as active (conservative).
+         *         actually loaded. Diagnostic probe: the render drain deliberately treats Iris
+         *         like plain OpenGL whether or not a pack is loaded — Iris wraps the vanilla
+         *         shader programs instead of translating them, so the upstream group-level
+         *         uniform path is exact under it (see
+         *         {@code MainRenderer#isMultiInstanceBatchingBeneficial}). Re-evaluated on every
+         *         call — the pack is toggled at runtime from Iris's own menu. Unknown Iris
+         *         builds whose API cannot be resolved, or a probe that throws, read as active
+         *         (conservative).
          */
         public static boolean isIrisShaderPackActive() {
                 if (!irisPresent) {

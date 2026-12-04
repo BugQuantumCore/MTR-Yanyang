@@ -15,6 +15,9 @@ import org.mtr.render.QueuedRenderLayer;
 import org.mtr.render.StoredMatrixTransformations;
 import org.mtr.resource.RenderStage;
 
+import java.util.IdentityHashMap;
+import java.util.Map;
+
 /**
  * Ported from the YanYang 4.0.5 {@code org.mtr.mod.model.ModelLift1} (mapping-layer version)
  * to the official 4.1.0 mappings and render pipeline.
@@ -66,6 +69,28 @@ public final class ModelLift1 implements IGui {
         private final ModelPart doorCeilingExterior;
         private final ModelPart wallPatch;
         private final ModelPart wallPatchWall;
+
+        /**
+         * The authored {@link PartPose} offset of every root part, captured right after baking.
+         *
+         * <p>Every root part of this model is authored with {@code PartPose.offset(0, 24, 0)}:
+         * the +1.5 block that cancels the {@code translate(0, -1.5, 0)} applied in {@link #render}.
+         * That translate is issued inside the X-flipped vehicle frame ({@code rotateX(pitch + PI)},
+         * see {@code RenderVehicles#getStoredMatrixTransformations}), so it moves the model
+         * <em>up</em> by 1.5 blocks, and the authored offset moves every part back down by 1.5 —
+         * the two cancel and the cube coordinates land directly in the lift frame, with the
+         * floor plane at local y = 0 where the rider, the door checks and the in-car display
+         * are.</p>
+         *
+         * <p>{@link ModelPart#render} positions a part through its mutable {@code x/y/z} fields
+         * (initialised from the {@code PartPose}), and {@link #renderPart} overwrites those
+         * fields with the per-call placement — so the authored offset has to be re-applied on
+         * top of every placement. Dropping it floated the whole cabin 1.5 blocks above the
+         * riding floor: the floor plane rendered at local y = 1.5 (the player stood 1.5 blocks
+         * below the visible cabin) while the ceiling sat at y = 4.5. With the offset restored
+         * the interior is exactly {@code height} blocks tall from the riding floor.</p>
+         */
+        private final Map<ModelPart, float[]> authoredOffsets = new IdentityHashMap<>();
 
         private final int heightCount;
         private final int heightOffset;
@@ -224,6 +249,10 @@ public final class ModelLift1 implements IGui {
                 doorCeilingExterior = rootPart.getChild("door_ceiling_exterior");
                 wallPatch = rootPart.getChild("wall_patch");
                 wallPatchWall = rootPart.getChild("wall_patch_wall");
+
+                for (final ModelPart part : new ModelPart[]{main, mainCeiling, mainEdge, mainEdgeWall, mainEdgeCeiling, mainCorner, mainCornerWall, mainCornerCeiling, mainExterior, mainExteriorCeiling, mainExteriorEdge, mainExteriorEdgeCeiling, mainExteriorCorner, mainExteriorCornerWall, mainExteriorCornerCeiling, mainLight, door, doorLeft, doorRight, doorWall, doorCeiling, doorExterior, doorLeftExterior, doorRightExterior, doorWallExterior, doorCeilingExterior, wallPatch, wallPatchWall}) {
+                authoredOffsets.put(part, new float[]{part.x, part.y, part.z});
+        }
         }
 
         /**
@@ -418,15 +447,19 @@ public final class ModelLift1 implements IGui {
          * equivalent to the mapping layer's {@code ModelPartExtension.render}, which temporarily
          * overwrites the part pivot and yaw before rendering.
          */
-        private static void renderPart(PoseStack matrixStack, VertexConsumer vertexConsumer, ModelPart part, int light, float x, float y, float z, float rotateY) {
-                part.x = x;
-                part.y = y;
-                part.z = z;
+        private void renderPart(PoseStack matrixStack, VertexConsumer vertexConsumer, ModelPart part, int light, float x, float y, float z, float rotateY) {
+                // ModelPart#render positions the part by its mutable x/y/z; the authored PartPose
+                // offset (0, 24, 0) lives in those same fields, so re-apply it on top of the
+                // per-call placement instead of discarding it (see authoredOffsets).
+                final float[] authored = authoredOffsets.get(part);
+                part.x = x + (authored == null ? 0 : authored[0]);
+                part.y = y + (authored == null ? 0 : authored[1]);
+                part.z = z + (authored == null ? 0 : authored[2]);
                 part.yRot = rotateY;
                 part.render(matrixStack, vertexConsumer, light, OverlayTexture.NO_OVERLAY);
         }
 
-        private static void renderPartFlipped(PoseStack matrixStack, VertexConsumer vertexConsumer, ModelPart part, int light, float x, float y, float z) {
+        private void renderPartFlipped(PoseStack matrixStack, VertexConsumer vertexConsumer, ModelPart part, int light, float x, float y, float z) {
                 renderPart(matrixStack, vertexConsumer, part, light, -x, y, z, (float) Math.PI);
         }
 

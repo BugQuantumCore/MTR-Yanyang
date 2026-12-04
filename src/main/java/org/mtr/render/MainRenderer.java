@@ -528,13 +528,23 @@ public class MainRenderer {
          * per-instance path is several times cheaper there. Plain GL therefore keeps the
          * upstream draw behaviour, which is also the fastest configuration measured.</p>
          *
-         * <p>This predicate is also the exact complement of "plain GL": Iris installed with no
-         * shader pack loaded is a pass-through to vanilla OpenGL and reads as plain GL here,
-         * so both the batching decision and the direct-draw path choice come from this one
-         * probe per frame.</p>
+         * <p>This predicate is also the exact complement of the direct-uniform draw path
+         * ({@code plainGlDraws} below), so the batching decision and the draw-path choice come
+         * from this one probe per frame and can never disagree.</p>
+         *
+         * <p>Iris is deliberately <b>not</b> in the list. Iris wraps the vanilla shader programs
+         * (its {@code ExtensibleShaderProgram} keeps the {@code MODEL_VIEW_MATRIX} /
+         * {@code COLOR_MODULATOR} fields and the {@code setDefaultUniforms} / {@code apply}
+         * contract), so the upstream group-level uniform setup is exact under it — that is
+         * the path upstream users with Iris + a shader pack have been running all along. What
+         * made per-instance draws expensive under Iris was this fork's own per-instance
+         * {@code drawWithShader} (a full default-uniform set plus a sampler pass per draw),
+         * which the batching then traded for CPU vertex replay. With the group-level path the
+         * per-instance cost is two uniform writes and a bare draw, so the replay no longer
+         * pays for itself there either.</p>
          */
         private static boolean isMultiInstanceBatchingBeneficial() {
-                return org.mtr.client.VulkanCompat.isVulkanModActive() || org.mtr.client.VulkanCompat.isBerylActive() || org.mtr.client.VulkanCompat.isRadianceActive() || org.mtr.client.VulkanCompat.isIrisShaderPackActive();
+                return org.mtr.client.VulkanCompat.isVulkanModActive() || org.mtr.client.VulkanCompat.isBerylActive() || org.mtr.client.VulkanCompat.isRadianceActive();
         }
 
         private static boolean isQuadBasedQueuedLayer(QueuedRenderLayer queuedRenderLayer) {
@@ -642,12 +652,13 @@ public class MainRenderer {
                 // and this used to be re-evaluated for every model × stage of the frame).
                 final boolean batchingBeneficial = isMultiInstanceBatchingBeneficial();
                 final boolean lightStagesNeedNewEntity = org.mtr.client.VulkanCompat.isVulkanModActive();
-                // Plain OpenGL = no translated or redirected pipeline anywhere: exactly the
+                // Plain OpenGL — including Iris, which wraps the vanilla programs rather than
+                // translating them — = no translated or redirected pipeline anywhere: exactly the
                 // complement of the batching predicate above, so the two decisions can never
                 // disagree about the renderer driving this frame. Only there may the direct-draw
                 // path use the upstream group-level uniform setup (NewOptimizedModel#begin +
-                // #renderBound); every other renderer needs the per-draw drawWithShader contract
-                // (see NewOptimizedModel#render).
+                // #renderBound); VulkanMod / Beryl / Radiance need the per-draw drawWithShader
+                // contract (see NewOptimizedModel#render).
                 final boolean plainGlDraws = !batchingBeneficial;
                 // Native Vulkan pipeline (protocol v2): models built through the exchange
                 // carry a native mesh; their draws are queued into the shared-memory frame
