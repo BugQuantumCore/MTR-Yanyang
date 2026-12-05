@@ -517,10 +517,11 @@ public class MainRenderer {
          * <p>The batching trades one {@code setupRenderState} + {@code drawWithShader} per
          * instance for CPU vertex work: every vertex of every instance is re-transformed
          * and re-written through the shared {@code BufferBuilder} each frame, and the whole
-         * bucket is re-uploaded to the GPU. Under translated / redirected pipelines
-         * (VulkanMod, Beryl), Radiance's captured layer path, and Iris with a shader pack,
-         * each per-instance draw round-trips a pipeline dispatch, so replaying wins — that
-         * is what the batching was introduced for. On <b>plain OpenGL</b> none of that
+         * bucket is re-uploaded to the GPU. Under the Vulkan environment — VulkanMod's
+         * translated pipeline, with or without its Beryl shader layer — and under
+         * Radiance's captured layer path, each per-instance draw round-trips a pipeline
+         * dispatch, so replaying wins — that is what the batching was introduced for. On
+         * <b>plain OpenGL</b> (environment 1, including Iris) none of that
          * applies: static-VBO draws with one uniform upload are near-free, while the
          * replay makes a rail network queue hundreds of thousands of CPU-written vertices
          * per frame (every rail segment of every in-range rail, × 4/3 for OBJ meshes
@@ -544,7 +545,13 @@ public class MainRenderer {
          * pays for itself there either.</p>
          */
         private static boolean isMultiInstanceBatchingBeneficial() {
-                return org.mtr.client.VulkanCompat.isVulkanModActive() || org.mtr.client.VulkanCompat.isBerylActive() || org.mtr.client.VulkanCompat.isRadianceActive();
+                // Environments 2 and 3 of the three-environment taxonomy (see VulkanCompat):
+                // the Vulkan environment — VulkanMod's translated pipeline, including when its
+                // Beryl shader layer redirects the entity pipelines (Beryl runs ON VulkanMod and
+                // is subsumed by its probe) — and Radiance, the C++ Vulkan renderer that
+                // replaces the frame. Environment 1 (plain OpenGL, including Iris) is the exact
+                // complement and takes the upstream draw path instead.
+                return org.mtr.client.VulkanCompat.isVulkanModActive() || org.mtr.client.VulkanCompat.isRadianceActive();
         }
 
         private static boolean isQuadBasedQueuedLayer(QueuedRenderLayer queuedRenderLayer) {
@@ -647,18 +654,24 @@ public class MainRenderer {
         }
 
         private static void renderModel(PoseStack matrixStack, Object2ObjectOpenHashMap<NewOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>>> modelRenders, Vec3 offset) {
-                final boolean berylActive = org.mtr.client.VulkanCompat.isBerylActive();
+                // Beryl is the shader layer OF the Vulkan environment: it redirects the
+                // entity-family pipelines of VulkanMod's translated GL and only ever runs on
+                // top of it. The gate mirrors the transition detection in render() — never an
+                // independent third renderer.
+                final boolean berylActive = org.mtr.client.VulkanCompat.isVulkanModActive() && org.mtr.client.VulkanCompat.isBerylActive();
                 // Decided once per drain (the Beryl activity read is a reflective field lookup,
                 // and this used to be re-evaluated for every model × stage of the frame).
                 final boolean batchingBeneficial = isMultiInstanceBatchingBeneficial();
                 final boolean lightStagesNeedNewEntity = org.mtr.client.VulkanCompat.isVulkanModActive();
-                // Plain OpenGL — including Iris, which wraps the vanilla programs rather than
-                // translating them — = no translated or redirected pipeline anywhere: exactly the
-                // complement of the batching predicate above, so the two decisions can never
-                // disagree about the renderer driving this frame. Only there may the direct-draw
-                // path use the upstream group-level uniform setup (NewOptimizedModel#begin +
-                // #renderBound); VulkanMod / Beryl / Radiance need the per-draw drawWithShader
-                // contract (see NewOptimizedModel#render).
+                // Environment 1 — plain OpenGL, including Iris, which wraps the vanilla
+                // programs rather than translating them: no translated or redirected pipeline
+                // anywhere. Exactly the complement of the batching predicate above, so the two
+                // decisions can never disagree about the renderer driving this frame. Only there
+                // may the direct-draw path use the upstream group-level uniform setup
+                // (NewOptimizedModel#begin + #renderBound); environment 2 (Vulkan — VulkanMod's
+                // translated pipeline, whether or not its Beryl shader layer redirects the
+                // entity pipelines) and environment 3 (Radiance) need the per-draw
+                // drawWithShader contract (see NewOptimizedModel#render).
                 final boolean plainGlDraws = !batchingBeneficial;
                 // Native Vulkan pipeline (protocol v2): models built through the exchange
                 // carry a native mesh; their draws are queued into the shared-memory frame

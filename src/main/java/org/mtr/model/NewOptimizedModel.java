@@ -319,10 +319,11 @@ public final class NewOptimizedModel {
          *
          * <p>This is the full-contract path every backend can rely on: it applies the whole
          * default uniform set per draw and, under VulkanMod, binds the shader's current
-         * pipeline. The renderer uses it whenever a translated or redirected pipeline drives
-         * the frame (VulkanMod, Beryl, Radiance). On plain OpenGL — including under Iris, whose
-         * wrapped programs keep the vanilla uniform contract — the drain pairs {@link #begin}
-         * with {@link #renderBound} instead; see there.</p>
+         * pipeline. The renderer uses it in the Vulkan environment (VulkanMod's translated
+         * pipeline, including when its Beryl shader layer redirects the entity pipelines) and
+         * under Radiance. On plain OpenGL — including under Iris, whose wrapped programs keep
+         * the vanilla uniform contract — the drain pairs {@link #begin} with
+         * {@link #renderBound} instead; see there.</p>
          *
          * @param matrix4f        the per-instance model matrix (the pose, without the camera view)
          * @param lightMultiplier brightness scale in {@code [0, 1]}; {@code 1} for full-bright stages
@@ -380,10 +381,11 @@ public final class NewOptimizedModel {
          * every instance through {@link #render} instead costs a bind, the full default uniform
          * set, a sampler pass and two colour writes <em>per instance</em> — on a busy network
          * that is tens of thousands of redundant GL calls per frame for no visual difference.
-         * VulkanMod, Beryl and Radiance keep {@link #render}: there the per-draw pipeline
-         * binding inside {@code drawWithShader} is what makes the draw land in the right
-         * pipeline at all. Iris needs no such binding — its programs extend the vanilla
-         * shader classes, so this upstream path is exact under a shader pack too.</p>
+         * The Vulkan environment (VulkanMod's translated pipeline, including its Beryl shader
+         * layer) and Radiance keep {@link #render}: there the per-draw pipeline binding inside
+         * {@code drawWithShader} is what makes the draw land in the right pipeline at all.
+         * Iris needs no such binding — its programs extend the vanilla shader classes, so this
+         * upstream path is exact under a shader pack too.</p>
          *
          * <p>Must be paired with one or more {@link #renderBound} calls and followed by
          * {@code VertexBuffer.unbind()} (the drain does both in its {@code finally}).</p>

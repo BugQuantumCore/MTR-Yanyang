@@ -68,6 +68,17 @@
 > overwrote the `ModelPart` position fields and dropped the authored `PartPose(0, 24, 0)`
 > that cancels the model's `(0, -1.5, 0)` translate, floating the whole cabin 1.5 blocks
 > above the riding floor.
+>
+> **Taxonomy note** — the project's three renderer environments (now stated in
+> `VulkanCompat`'s class javadoc and followed by every render-path decision) are: (1) plain
+> OpenGL, including Iris, which wraps the vanilla shader programs rather than translating the
+> GL; (2) the Vulkan environment — VulkanMod's translated pipeline, **including Beryl**,
+> which is its shader layer (Beryl redirects the entity-family pipelines inside VulkanMod
+> and cannot run without it — it is not an independent renderer); (3) Radiance, the C++
+> Vulkan renderer that replaces the frame. Earlier revisions of this document's companion
+> release notes grouped Beryl with Radiance as a "third environment"; the code never
+> depended on that grouping, and the Beryl term in the batching predicate was subsumed by
+> the VulkanMod probe (behaviour identical in every real configuration).
 
 ---
 

@@ -6,8 +6,8 @@
 
 yanyang.19 引入的多实例合批渲染在 VulkanMod（含 Beryl 光影）、Radiance 与 Iris + 光影包管线下每次绘制都要往返一次管线分发，合并重放是净赚；但在**纯 OpenGL** 下，原版 MTR 的逐实例静态 VBO 直绘 + 单次 uniform 上传近乎免费，而合批把每个排队网格的全部实例在 CPU 上逐顶点重写进共享缓冲并整体重新上传——繁忙线路网络（大量轨道段、整列车共享的部件、逐车厢脚本模块）意味着每帧数 MB 的顶点写入与显存传输。这构成相对原版 4.1.x 的帧率回归（用户实测 ≤25 FPS、原版流畅），本版本修复：
 
-- **合批按渲染后端门控**（`MainRenderer#isMultiInstanceBatchingBeneficial`）：仅 VulkanMod / Beryl / Radiance / Iris 驱动帧时启用；纯 GL 回退到与原版一致的逐实例直绘——实测最快配置。Iris 判定为运行时光影包探测（见下），不是单纯的类存在探测。
-- **组级 uniform 路径**（`NewOptimizedModel#begin` + `#renderBound`，纯 GL 专属）：这是合批之外第二处纯 GL 帧率回退。合批关掉后，直绘路径仍把每个实例送进 `drawWithShader`——它为每次绘制重设整套默认 uniform（投影、雾、屏幕尺寸、线宽、采样器）再绘制；原版 4.1.x 则是每个 (模型, 图层) 组 `begin` 一次全量设置，每实例只写模型视图与颜色调制两个 uniform 后裸 `draw()`。繁忙网络每帧数千次实例绘制 × 每次约 25 次冗余 GL 调用 = 每帧数万到十余万次纯浪费。纯 GL 现在走原版路径（逐字照搬其调用序列）；VulkanMod / Beryl / Radiance / Iris+光影包保留 `drawWithShader`，因为逐绘制的管线绑定是这些后端正确渲染的前提（yanyang.11 之前的“列车模型渲染错误”正是裸绘制造成的）。
+- **合批按渲染后端门控**（`MainRenderer#isMultiInstanceBatchingBeneficial`）：仅在 Vulkan 环境（VulkanMod 翻译管线，含其 Beryl 光影层）、Radiance，以及 Iris 已加载光影包时启用；纯 GL 回退到与原版一致的逐实例直绘——实测最快配置。Iris 判定为运行时光影包探测（见下），不是单纯的类存在探测。
+- **组级 uniform 路径**（`NewOptimizedModel#begin` + `#renderBound`，纯 GL 专属）：这是合批之外第二处纯 GL 帧率回退。合批关掉后，直绘路径仍把每个实例送进 `drawWithShader`——它为每次绘制重设整套默认 uniform（投影、雾、屏幕尺寸、线宽、采样器）再绘制；原版 4.1.x 则是每个 (模型, 图层) 组 `begin` 一次全量设置，每实例只写模型视图与颜色调制两个 uniform 后裸 `draw()`。繁忙网络每帧数千次实例绘制 × 每次约 25 次冗余 GL 调用 = 每帧数万到十余万次纯浪费。纯 GL 现在走原版路径（逐字照搬其调用序列）；Vulkan 环境（VulkanMod，含其 Beryl 光影层）、Radiance 与 Iris+光影包保留 `drawWithShader`，因为逐绘制的管线绑定是这些环境下正确渲染的前提（yanyang.11 之前的“列车模型渲染错误”正是裸绘制造成的）。
 - 同帧批量落地一批渲染线程开销削减（见下），多数路径快于原版。
 
 ## Iris 精确探测
@@ -24,11 +24,13 @@ yanyang.19 引入的多实例合批渲染在 VulkanMod（含 Beryl 光影）、R
 
 ## 三环境对照结论（fork vs 原版 4.1.x）
 
+三种渲染环境（`VulkanCompat` 类文档有完整定义）：**纯 OpenGL**（原版 GL 后端，含 Iris——Iris 包装原版着色器程序而非翻译 GL）；**Vulkan**（VulkanMod 翻译管线，**Beryl 是其上的光影层**——重定向 VulkanMod 的实体族管线并驱动自己的渲染 pass，不是独立渲染器，也无法脱离 VulkanMod 运行）；**Radiance**（Vulkan C++ 渲染器，替换整帧并捕获 `RenderType.draw`）。
+
 | 环境 | 原版 4.1.x | 本版 fork |
 |---|---|---|
-| 纯 OpenGL | 组级 `begin` + 每实例 2 uniform；无合批；每帧 `putAll` 全量拷贝渲染队列；电梯每帧重建模型与井道扫描；无整车早退 | 与原版相同的组级绘制路径（合批关闭）+ 桶级 `getBuffer` + 队列交换复用 + 电梯/碰撞箱/早退缓存；流式分配消除 |
-| VulkanMod（无光影） | 裸 `draw()`，管线可能陈旧（渲染错乱）；每实例 GL 翻译往返 | 原生 wrvk 录制器：车辆/轨道模型零 Java 逐绘制数学、零 GL 调用；无原生网格的模型走 `drawWithShader` 保证管线正确 |
-| Beryl / Radiance / Iris+光影包 | 渲染错乱或不可见（管线不被重定向 / 未被捕获）；每实例逐绘制 | 合批（≥3 实例的小网格合并为每桶一次绘制）+ `drawWithShader` / 捕获路径，正确且绘制次数大减 |
+| 纯 OpenGL（含 Iris） | 组级 `begin` + 每实例 2 uniform；无合批；每帧 `putAll` 全量拷贝渲染队列；电梯每帧重建模型与井道扫描；无整车早退 | 与原版相同的组级绘制路径 + 桶级 `getBuffer` + 队列交换复用 + 电梯/碰撞箱/早退缓存；流式分配消除（yanyang.21 中 Iris 已加载光影包时另启用合批与逐实例 `drawWithShader`，因其对每次绘制有额外分发开销） |
+| Vulkan（VulkanMod；Beryl 为其光影层） | 裸 `draw()`，管线可能陈旧（渲染错乱）；每实例 GL 翻译往返 | Beryl 关闭：原生 wrvk 录制器——车辆/轨道模型零 Java 逐绘制数学、零 GL 调用；无原生网格的模型走 `drawWithShader`。Beryl 开启：Java 渲染器经 Beryl 重定向的实体管线着色（原生录制会绕过 Beryl 的着色），合批减少绘制次数 |
+| Radiance（Vulkan C++ 渲染器） | MTR 模型未被捕获（不可见/错乱） | 捕获路径（`RenderType.draw`）+ 合批，正确且绘制次数大减 |
 
 此外 fork 修复了上游遗留的 `WorkerThread` 每 ~101 帧泄漏一个永不退出的剔除线程的问题（长会话越来越卡）。
 
@@ -61,4 +63,4 @@ yanyang.19 引入的多实例合批渲染在 VulkanMod（含 Beryl 光影）、R
 
 - 根据 Minecraft 版本和加载器选择对应的 JAR，替换旧版模组文件，避免同时保留多个 MTR-Yanyang 版本。
 - 本次 GL 帧率修复的核心判断（合批在逐分发管线下有利、在直连 GL 下有害；每实例 `drawWithShader` 全量 uniform 在纯 GL 下是纯浪费）来自渲染路径与原版源码的结构对照；未做真实 GPU 帧时间基准，不能据此承诺具体 FPS 数值，请在实机验证。
-- VulkanMod / Beryl / Radiance / Iris+光影包下的合批行为与 yanyang.20 一致，无变化；Iris 已安装但未加载光影包时改为纯 GL 路径（与原版一致）。
+- Vulkan 环境（VulkanMod，含其 Beryl 光影层）、Radiance 与 Iris+光影包下的合批行为与 yanyang.20 一致，无变化；Iris 已安装但未加载光影包时按纯 GL 环境处理（与原版一致）。

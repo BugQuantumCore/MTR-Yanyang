@@ -6,10 +6,10 @@
 
 ## 纯 OpenGL 帧率回归修复
 
-yanyang.19 引入的两处在 VulkanMod / Beryl / Radiance / Iris 管线下有益、但在纯 OpenGL 下反而拖慢帧率的机制，现在都按渲染后端门控：
+yanyang.19 引入的两处在 Vulkan 环境（VulkanMod 翻译管线，含其 Beryl 光影层）、Radiance 与 Iris 光影包下有益、但在纯 OpenGL 下反而拖慢帧率的机制，现在都按渲染环境门控：
 
-- **多实例合批按后端门控**：合批把同一网格的全部实例在 CPU 上逐顶点重写进共享缓冲并整体重传，以换取更少的绘制调用。在逐绘制都要往返管线分发的翻译/重定向管线下这是净赚；在纯 OpenGL 下原版的静态 VBO 逐实例直绘近乎免费，而合批让繁忙线路网络每帧重写并上传数 MB 顶点。合批现在仅在 VulkanMod / Beryl / Radiance / Iris（已加载光影包）驱动帧时启用，纯 OpenGL 回退原版逐实例直绘。
-- **模型直绘恢复原版组级 uniform 路径**：合批关闭后，直绘此前仍把每个实例送进 `drawWithShader`——每次绘制重设整套默认 uniform（投影、雾、屏幕尺寸、采样器）。原版 4.1.x 每个 (模型, 图层) 组只做一次全量设置，每实例仅写模型视图与颜色调制两个 uniform 后裸绘制。纯 OpenGL 现在走原版路径；VulkanMod / Beryl / Radiance / Iris + 光影包保留 `drawWithShader`，因为逐绘制的管线绑定是这些后端正确渲染的前提。
+- **多实例合批按后端门控**：合批把同一网格的全部实例在 CPU 上逐顶点重写进共享缓冲并整体重传，以换取更少的绘制调用。在逐绘制都要往返管线分发的翻译/重定向管线下这是净赚；在纯 OpenGL 下原版的静态 VBO 逐实例直绘近乎免费，而合批让繁忙线路网络每帧重写并上传数 MB 顶点。合批现在仅在 Vulkan 环境（VulkanMod，含其 Beryl 光影层）、Radiance，以及 Iris（已加载光影包）驱动帧时启用，纯 OpenGL 回退原版逐实例直绘。
+- **模型直绘恢复原版组级 uniform 路径**：合批关闭后，直绘此前仍把每个实例送进 `drawWithShader`——每次绘制重设整套默认 uniform（投影、雾、屏幕尺寸、采样器）。原版 4.1.x 每个 (模型, 图层) 组只做一次全量设置，每实例仅写模型视图与颜色调制两个 uniform 后裸绘制。纯 OpenGL 现在走原版路径；Vulkan 环境（VulkanMod，含其 Beryl 光影层）、Radiance 与 Iris+光影包保留 `drawWithShader`，因为逐绘制的管线绑定是这些环境下正确渲染的前提。
 - **Iris 精确探测**：改为运行时判定光影包是否实际加载。Iris 已安装但未加载光影包时是原版 OpenGL 透传，现按纯 OpenGL 处理（此前被当作翻译管线而慢于原版）。
 
 同批落地一批渲染线程开销削减（多数路径快于原版）：整车距离早退、逐车变换列表的流式分配消除、桶级缓冲查找、乘坐玩家插值 O(1)、静止车厢碰撞箱跳过重建、电梯井道扫描去抖（原全局 TTL 使所有电梯的递归扫描每 2 秒挤进同一帧）。
@@ -36,7 +36,7 @@ TSC 依赖由 `6018768` 升级到 `8713f624dbe2a2708d841ba3e902dcf4e72e5eb5`，�
 
 - 根据 Minecraft 版本和加载器选择对应的 JAR，替换旧版模组文件，避免同时保留多个 MTR-Yanyang 版本。
 - 帧率修复的核心判断（合批与逐实例 `drawWithShader` 在直连 GL 下有害）来自渲染路径与原版源码的结构对照；未做真实 GPU 帧时间基准，不能据此承诺具体 FPS 数值，请在实机验证。
-- VulkanMod / Beryl / Radiance / Iris + 光影包下的渲染行为与 yanyang.20 一致；Iris 已安装但未加载光影包时改为纯 OpenGL 路径。
+- Vulkan 环境（VulkanMod，含其 Beryl 光影层）、Radiance 与 Iris+光影包下的渲染行为与 yanyang.20 一致；Iris 已安装但未加载光影包时按纯 OpenGL 环境处理。
 
 ## 本次发布的执行证据
 

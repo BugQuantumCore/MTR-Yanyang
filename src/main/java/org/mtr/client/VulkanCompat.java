@@ -50,6 +50,23 @@ import java.lang.reflect.Method;
  * <p>The activity flag is a cached-{@link Field} reflection read on every call — it must NOT be
  * cached as a value, because Beryl's keybind and options screen toggle
  * {@code useShaderPipeline} while the client runs.</p>
+ *
+ * <p><b>The three-environment taxonomy.</b> This fork classifies the renderer world as three
+ * environments, and every render-path decision is expressed against it:</p>
+ * <ol>
+ * <li><b>Plain OpenGL</b> — vanilla's GL backend, <em>including Iris</em>: Iris wraps the
+ * vanilla shader programs (keeping the uniform and sampler contract) rather than translating
+ * the GL, so the upstream draw path is exact under it, with or without a shader pack.</li>
+ * <li><b>Vulkan</b> — VulkanMod's translated pipeline, <em>including Beryl</em>: Beryl is the
+ * shader layer layered on top of VulkanMod (it redirects the entity-family pipelines inside
+ * VulkanMod's translated GL and drives its own render passes), not an independent renderer —
+ * it cannot exist without VulkanMod. With Beryl's shaders off, the native wrvk recorder draws
+ * MTR models straight into VulkanMod's command buffer; with shaders on, the Java renderer
+ * draws through Beryl's redirected pipelines (recording natively would bypass its shading).</li>
+ * <li><b>Radiance</b> — the Vulkan C++ renderer that replaces the whole frame; it captures
+ * {@code RenderType.draw(MeshData)} instead of translating GL, so MTR models must submit
+ * their vertices through the captured path.</li>
+ * </ol>
  */
 public final class VulkanCompat {
 
@@ -328,11 +345,15 @@ public final class VulkanCompat {
 
         /**
          * @return {@code true} when Beryl's shader pipeline is actually driving the current
-         *         frame (the mod is installed <b>and</b> its shaders are on). This is the
-         *         condition under which MTR must keep its models on the Java renderer — see
-         *         {@code NativeRuntime#initialise()} and the drain in
-         *         {@code MainRenderer#renderModel}. Re-evaluated on every call: Beryl's
-         *         keybind toggles the flag at runtime.
+         *         frame (the mod is installed <b>and</b> its shaders are on). Beryl is the
+         *         shader layer of the <b>Vulkan</b> environment (environment 2 of the taxonomy
+         *         above): it runs on top of VulkanMod and redirects its entity-family
+         *         pipelines — it is not an independent, frame-replacing renderer (that is
+         *         Radiance, environment 3). This is the condition under which MTR must keep its
+         *         models on the Java renderer — see {@code NativeRuntime#initialise()} and the
+         *         drain in {@code MainRenderer#renderModel}; with shaders off, the native wrvk
+         *         recorder runs instead. Re-evaluated on every call: Beryl's keybind toggles
+         *         the flag at runtime.
          */
         public static boolean isBerylActive() {
                 if (!berylInstalled) {
