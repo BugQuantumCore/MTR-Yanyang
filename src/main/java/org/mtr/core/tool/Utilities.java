@@ -229,24 +229,34 @@ public interface Utilities {
 	 * the window it iterated once per period.</p>
 	 */
 	static long circularClamp(long value, long min, long max, long totalDegrees) {
-		if (totalDegrees <= 0) {
+		if (totalDegrees <= 0 || min > max) {
 			return value;
 		}
-		long result = value;
-		if (result < min) {
-			result += totalDegrees * Math.ceilDiv(min - result, totalDegrees);
-		} else if (result > max) {
-			result -= totalDegrees * Math.ceilDiv(result - max, totalDegrees);
+		try {
+			long result = value;
+			if (result < min) {
+				result = Math.addExact(result, Math.multiplyExact(totalDegrees, Math.ceilDiv(Math.subtractExact(min, result), totalDegrees)));
+			} else if (result > max) {
+				result = Math.subtractExact(result, Math.multiplyExact(totalDegrees, Math.ceilDiv(Math.subtractExact(result, max), totalDegrees)));
+			}
+			if (result < min || result > max) {
+				// Degenerate window: the wrap could not land inside it.
+				result = clampSafe(value, min, max);
+			}
+			return result;
+		} catch (ArithmeticException overflow) {
+			// A silent long overflow used to push the wrapped value outside the
+			// window (and could pin it to a boundary). Clamp instead so the
+			// caller always receives a value inside [min, max].
+			return clampSafe(value, min, max);
 		}
-		if (result < min || result > max) {
-			// Degenerate window or overflow: the loop could never have settled here.
-			result = clampSafe(value, min, max);
-		}
-		return result;
 	}
 
 	static double circularClamp(double value, double min, double max, double totalDegrees) {
-		if (totalDegrees <= 0 || !Double.isFinite(value) || !Double.isFinite(min)) {
+		// A NaN period or an infinite bound used to turn a finite input into
+		// NaN/Infinity: NaN comparisons are all false, so the result escaped
+		// every guard below and propagated into rail-angle / timetable maths.
+		if (totalDegrees <= 0 || !Double.isFinite(value) || !Double.isFinite(min) || !Double.isFinite(max) || !Double.isFinite(totalDegrees)) {
 			return value;
 		}
 		double result = value;
@@ -255,7 +265,7 @@ public interface Utilities {
 		} else if (result > max) {
 			result -= totalDegrees * Math.ceil((result - max) / totalDegrees);
 		}
-		if (result < min || result > max) {
+		if (!Double.isFinite(result) || result < min || result > max) {
 			result = clampSafe(value, min, max);
 		}
 		return result;

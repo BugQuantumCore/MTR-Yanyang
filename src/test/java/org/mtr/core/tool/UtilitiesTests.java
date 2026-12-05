@@ -141,4 +141,33 @@ public final class UtilitiesTests {
 	public void testParseJson() {
 		assertNotNull(Utilities.parseJson("{\"key\":\"value\"}"));
 	}
+
+	@Test
+	public void testCircularClampWraps() {
+		assertEquals(1L, Utilities.circularClamp(11L, 0L, 10L, 10L));
+		assertEquals(9L, Utilities.circularClamp(-1L, 0L, 10L, 10L));
+		assertEquals(1.0, Utilities.circularClamp(11.0, 0.0, 10.0, 10.0), 1e-10);
+		assertEquals(9.0, Utilities.circularClamp(-1.0, 0.0, 10.0, 10.0), 1e-10);
+		assertEquals(5.0, Utilities.circularClamp(5.0, 0.0, 10.0, 10.0), 1e-10);
+	}
+
+	@Test
+	public void testCircularClampRejectsNonFiniteInputs() {
+		// NaN/infinite inputs must be passed through rather than propagated as a
+		// NaN result from an otherwise finite calculation.
+		assertTrue(Double.isNaN(Utilities.circularClamp(Double.NaN, 0.0, 10.0, 10.0)));
+		assertEquals(Double.POSITIVE_INFINITY, Utilities.circularClamp(Double.POSITIVE_INFINITY, 0.0, 10.0, 10.0));
+		assertEquals(15.0, Utilities.circularClamp(15.0, 0.0, 10.0, Double.NaN), 1e-10);
+		assertEquals(15.0, Utilities.circularClamp(15.0, 0.0, Double.POSITIVE_INFINITY, 10.0), 1e-10);
+		assertEquals(15.0, Utilities.circularClamp(15.0, Double.NEGATIVE_INFINITY, 10.0, 10.0), 1e-10);
+	}
+
+	@Test
+	public void testCircularClampLongOverflowStaysInWindow() {
+		final long result = Utilities.circularClamp(Long.MAX_VALUE, -10L, 10L, 8L);
+		assertTrue(result >= -10L && result <= 10L, "Overflow fallback must clamp into the window, got " + result);
+		final long negativeResult = Utilities.circularClamp(Long.MIN_VALUE, -10L, 10L, 8L);
+		assertTrue(negativeResult >= -10L && negativeResult <= 10L, "Overflow fallback must clamp into the window, got " + negativeResult);
+		assertEquals(7L, Utilities.circularClamp(7L, 10L, 0L, 8L), "A degenerate window must not be wrapped");
+	}
 }
