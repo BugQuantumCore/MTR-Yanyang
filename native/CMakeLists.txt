@@ -31,6 +31,55 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# ---------------------------------------------------------------------------
+# Performance-oriented language level.
+#
+# C++17 stays the *minimum* (CI builds seven platforms whose toolchains range
+# from Android NDK clang to AppleClang and MSVC), but a newer standard is used
+# automatically whenever the compiler actually accepts it: constexpr math,
+# std::span/string_view and the improved <algorithm>/<bit> implementations are
+# what the parser and mesh hot paths benefit from. The flag is appended after
+# CMAKE_CXX_STANDARD's own -std flag, so it wins without requiring a CMake
+# version that knows CMAKE_CXX26_STANDARD. Old toolchains simply keep C++17.
+# ---------------------------------------------------------------------------
+include(CheckCXXCompilerFlag)
+if(MSVC)
+    set(WRVK_CXX_FLAG_CANDIDATES "/std:c++23" "/std:c++20")
+else()
+    set(WRVK_CXX_FLAG_CANDIDATES "-std=c++26" "-std=c++2c" "-std=c++23" "-std=c++2b" "-std=c++20")
+endif()
+set(WRVK_CXX_FLAG "")
+foreach(candidate IN LISTS WRVK_CXX_FLAG_CANDIDATES)
+    string(MAKE_C_IDENTIFIER "WRVK_HAS_${candidate}" flag_variable)
+    check_cxx_compiler_flag("${candidate}" ${flag_variable})
+    if(${flag_variable})
+        set(WRVK_CXX_FLAG "${candidate}")
+        break()
+    endif()
+endforeach()
+if(WRVK_CXX_FLAG)
+    message(STATUS "wrvk: using ${WRVK_CXX_FLAG} (C++17 minimum retained for older toolchains)")
+    add_compile_options(${WRVK_CXX_FLAG})
+else()
+    message(STATUS "wrvk: compiler has no newer standard flag, staying on C++17")
+endif()
+
+# Whole-program optimisation is the single largest codegen win for this library
+# (the Rust transport staticlib and the C++ recorder are linked into one DLL).
+# Guarded by CMake's own capability probe so exotic cross toolchains that do
+# not support IPO keep building instead of failing the release matrix.
+option(WRVK_ENABLE_LTO "Enable interprocedural optimisation for Release builds" ON)
+if(WRVK_ENABLE_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT WRVK_IPO_SUPPORTED OUTPUT WRVK_IPO_REASON)
+    if(WRVK_IPO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        message(STATUS "wrvk: LTO/IPO enabled for Release")
+    else()
+        message(STATUS "wrvk: LTO/IPO unavailable: ${WRVK_IPO_REASON}")
+    endif()
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()

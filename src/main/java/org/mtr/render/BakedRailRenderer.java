@@ -17,7 +17,6 @@ import org.mtr.client.CustomResourceLoader;
 import org.mtr.client.IDrawing;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.client.MinecraftClientData.RailWrapper;
-import org.mtr.client.VulkanCompat;
 import org.mtr.config.Config;
 import org.mtr.core.data.Rail;
 import org.mtr.core.data.TransportMode;
@@ -36,56 +35,57 @@ import org.mtr.tool.Drawing;
 import java.util.function.Consumer;
 
 /**
- * Bakes the static geometry of a rail — the default rail surface and every repeated
- * 3D rail model instance — into GPU vertex buffers once, and afterwards draws each rail
- * with one draw per (texture, render stage).
+ * Bakes the static geometry of rails into <b>shared, region-scoped GPU vertex buffers</b>.
  *
- * <p><b>Why.</b> Rails never move, yet the per-frame path re-derived them completely:
- * every half block it allocated a scheduled-render lambda capturing a dozen coordinates,
- * took two light lookups and wrote eight vertices at drain time, and every model interval
- * it allocated a transform object, ran the yaw/pitch/tilt trigonometry, took a light lookup
- * and queued a model instance that the drain then either drew one by one or replayed vertex
- * by vertex on the CPU (the multi-instance batching). A network with a few hundred rails in
- * range means tens of thousands of segments and model instances per frame — the dominant
- * render-thread cost of a busy network, and the one the frame-rate reports point at
- * ("stutter as soon as rails come into view"). All of that work is a pure function of the
- * rail, its resources and the light along it, so it is done once.</p>
+ * <p><b>Why a shared buffer per region.</b> Rails never move, so their geometry and the
+ * light along them are a pure function of the rail, its resources and the world. The
+ * original dynamic path re-derived every half-block quad and every repeated 3D model
+ * instance each frame. A naive "one baked VBO per rail" fixes that re-derivation but
+ * replaces it with a worse problem on plain OpenGL (including Iris/Sodium): every rail
+ * becomes its own model group in {@link MainRenderer#renderModel}, so a network with a
+ * few hundred rails in view costs a few hundred × (bucket count) separate
+ * {@code setupRenderState} / {@code setDefaultUniforms} / {@code apply} / draw /
+ * {@code clearRenderState} rounds per frame. Under Iris with a shader pack each of those
+ * rounds re-syncs uniforms and pipelines, which is precisely the frame-time regression
+ * this fork showed against upstream 4.1.0-beta-2.</p>
  *
- * <p><b>What is baked.</b> The exact geometry {@code RenderRails#renderRailStandard}
- * emits for {@code RenderState.NORMAL}: the default rail surface (two quads per half
- * block, with the per-segment texture offset) and every repeated instance of each custom
- * rail model, transformed into <em>rail-local</em> coordinates (relative to the rail's
- * bounding-box minimum corner) with its packed light baked into the vertices. Each
- * (texture, render stage, primitive mode) bucket becomes one {@link NewOptimizedModel};
- * per frame the rail is drawn by feeding those models through
- * {@link MainRenderer#renderModel} with a transform that only translates to the rail
- * origin, so per-stage lighting, layer selection, the plain-GL group-level uniform path,
- * the VulkanMod pipeline binding, the Radiance capture and the native recorder all behave
- * exactly as for any other model. Only the holding-a-rail-tool overlays (coloured /
- * flashing rails, one-way arrows, signal lines, nodes, stats) stay on the dynamic path.</p>
+ * <p><b>What this does instead.</b> Every rail is still walked exactly once and its
+ * geometry recorded, but all rails that fall in the same {@value #CELL_SIZE}-block
+ * region and share a (texture, render stage, primitive mode) bucket are concatenated
+ * into <em>one</em> static VBO. Per frame the drain sees one model and one draw call per
+ * (region, bucket), not per rail: the same asymptotics as upstream's shared
+ * BufferBuilder path, with none of its per-frame geometry, trigonometry or light work.
+ * Vertices are stored relative to the region anchor, so the per-draw transform stays
+ * camera-relative and float precision is preserved even in far-off worlds.</p>
  *
- * <p><b>Freshness.</b> The bake is keyed by the {@link Rail} instance (a rail is replaced
- * whenever its track changes) and invalidated as a whole on a resource reload, a level
- * change or a flip of the default-3D-rail setting. Block light baked into the vertices is
- * re-sampled on a staggered schedule (every rail at most once per
- * {@value #LIGHT_REFRESH_NANOS}, a few rails per frame); a rail whose light actually
- * changed is re-baked within the frame budget. Sky light needs no refresh — it is a
- * lightmap coordinate and the game darkens it with the time of day.</p>
+ * <p><b>Consistency.</b> A {@link Batch} carries the exact set of rails whose geometry
+ * is in its VBO ({@code included}). A rail is handed to the dynamic path until every
+ * one of its buckets is present in a ready batch; once batched it is never drawn twice.
+ * Light re-samples and rail edits only mark batches dirty — the old VBO keeps drawing
+ * (slightly stale light for a few frames) until the rebuild lands, so nothing flickers
+ * or disappears. Rebuilds are spread across frames under a time budget and replace the
+ * VBO atomically; the previous model is closed only after the new one is published.</p>
  *
- * <p><b>Budgets.</b> Baking is spread over frames ({@value #BAKE_BUDGET_NANOS} per frame)
- * so a rail newly coming into range never hitches — until its bake completes it simply
- * uses the dynamic path for that frame. The total baked vertex count is capped
- * ({@value #MAX_BAKED_VERTICES}); rails beyond the cap stay dynamic until entries are
- * evicted. Rails out of range for {@value #STALE_FRAMES} frames are evicted and their
- * buffers closed.</p>
+ * <p><b>Freshness / budgets.</b> Bakes and rebuilds share a {@value #BAKE_BUDGET_NANOS}-ns
+ * per-frame budget, capped total vertices ({@value #MAX_BAKED_VERTICES}), a staggered
+ * light re-sample ({@value #LIGHT_REFRESH_NANOS}), and LRU eviction after
+ * {@value #STALE_FRAMES} idle frames. A cap or rebuild failure backs off instead of
+ * re-walking the same rail every frame. Resource reloads, dimension changes and the
+ * default-3D-rail setting invalidate everything. Held-tool overlays (coloured /
+ * flashing rails, arrows, signal lines, nodes, stats) stay on the dynamic path.</p>
  */
 public final class BakedRailRenderer implements IGui {
 
         private static final long BAKE_BUDGET_NANOS = 2_000_000L;
         private static final long LIGHT_REFRESH_NANOS = 4_000_000_000L;
         private static final int MAX_LIGHT_RECHECKS_PER_FRAME = 4;
+        private static final int MAX_DIRTY_REBUILDS_PER_FRAME = 8;
         private static final int STALE_FRAMES = 600;
-        private static final int MAX_BAKED_VERTICES = 4_000_000;
+        /** One vertex is 36 bytes in NEW_ENTITY; 2M keeps heap + GPU copies under ~150 MB. */
+        private static final int MAX_BAKED_VERTICES = 2_000_000;
+        /** Spatial anchor granularity. One draw call per (cell, bucket), not per rail. */
+        private static final int CELL_SIZE = 512;
+        private static final long CAP_BACKOFF_FRAMES = 120;
         private static final double LIGHT_REFERENCE_OFFSET = 0.1;
 
         /**
@@ -95,14 +95,17 @@ public final class BakedRailRenderer implements IGui {
          */
         private static final Reference2ObjectOpenHashMap<Rail, BakedRail> BAKED = new Reference2ObjectOpenHashMap<>();
         private static final ReferenceOpenHashSet<Rail> UNBAKEABLE = new ReferenceOpenHashSet<>();
+        private static final Object2ObjectOpenHashMap<BatchKey, Batch> BATCHES = new Object2ObjectOpenHashMap<>();
         private static int totalBakedVertices;
         private static long frameCounter;
+        private static long capBackoffUntilFrame;
         @Nullable
         private static ClientLevel cachedLevel;
         private static boolean cachedDefaultRail3D;
         private static long bakeDeadlineNanos;
         private static boolean lastBakeAppendable;
         private static boolean lastBakeModelsReady = true;
+        private static boolean lastBakeOverCap;
         private static final PoseStack BAKE_POSE_STACK = new PoseStack();
         private static final Vector3f BAKE_VECTOR = new Vector3f();
 
@@ -110,16 +113,13 @@ public final class BakedRailRenderer implements IGui {
         }
 
         /**
-         * Draws the static geometry of {@code rail} from its bake, baking it first if needed.
+         * Draws the static geometry of {@code rail} from a shared region batch, baking it
+         * first if needed.
          *
-         * @param yOffset         the same surface offsets the dynamic path uses for this transport mode
-         * @param railWidth       half the width of the default rail surface
-         * @param defaultTexture  the default rail surface texture for this transport mode
-         * @param u1/v1/u2/v2     the default rail surface texture coordinates
-         * @return {@code true} when the rail was handled here and the caller must not run the
-         *         dynamic path for it; {@code false} when the dynamic path has to draw it this
-         *         frame (not persistent client data, a model that cannot replay its vertices,
-         *         the memory cap, or the bake budget of this frame is already spent)
+         * @return {@code true} when the rail is fully covered by ready batches and the
+         *         caller must not run the dynamic path; {@code false} when the dynamic
+         *         path has to draw it this frame (ghost rail, unbuildable model, memory
+         *         cap, or the frame's bake/rebuild budget is spent)
          */
         public static boolean render(ClientLevel clientWorld, Rail rail, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2) {
                 maintainEnvironment(clientWorld);
@@ -132,10 +132,10 @@ public final class BakedRailRenderer implements IGui {
 
                 BakedRail baked = BAKED.get(rail);
                 if (baked == null) {
-                        if (System.nanoTime() >= bakeDeadlineNanos) {
+                        if (frameCounter < capBackoffUntilFrame || System.nanoTime() >= bakeDeadlineNanos) {
                                 return false;
                         }
-                        baked = bake(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2);
+                        baked = bake(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, 0);
                         if (baked == null) {
                                 if (!lastBakeAppendable && lastBakeModelsReady) {
                                         // A model without a replayable vertex stream never bakes;
@@ -143,31 +143,45 @@ public final class BakedRailRenderer implements IGui {
                                         // built on the worker after a reload are only "not yet".)
                                         UNBAKEABLE.add(rail);
                                 }
+                                if (lastBakeOverCap) {
+                                        capBackoffUntilFrame = frameCounter + CAP_BACKOFF_FRAMES;
+                                }
                                 return false;
                         }
                         BAKED.put(rail, baked);
                 }
                 baked.lastUsedFrame = frameCounter;
 
-                // The per-segment light is baked into the vertices; the drain's colour
-                // modulation must stay neutral (15 / 15 = 1) so it is not applied twice.
-                MainRenderer.renderModel(baked.models, baked.transform, 15);
-                return true;
+                // A rail is handed over to the batches only when EVERY one of its buckets is
+                // present in a ready VBO that was built with this rail. Otherwise the dynamic
+                // path draws the whole rail and no batch may claim it (no half-drawn / double
+                // drawn rail). Collect first, then mark the batches visible in one pass.
+                final ObjectArrayList<Batch> readyBatches = new ObjectArrayList<>(baked.buckets.size());
+                for (final Bucket bucket : baked.buckets.keySet()) {
+                        final Batch batch = batchFor(baked.cell, bucket);
+                        if (batch.model == null || !batch.included.contains(rail)) {
+                                return false;
+                        }
+                        readyBatches.add(batch);
+                }
+                for (int i = 0; i < readyBatches.size(); i++) {
+                        readyBatches.get(i).visibleRailsThisFrame++;
+                }
+                return !readyBatches.isEmpty();
         }
 
         /**
-         * Ends the frame: evicts rails that have not been drawn for a while and runs the
-         * staggered light re-sample, re-baking the rails whose light changed within the
-         * bake budget.
+         * Ends the frame: evicts idle rails, runs the staggered light re-sample, rebuilds
+         * dirty region batches within the frame budget, then queues one draw per visible
+         * batch through the normal model drain (so every renderer keeps its own path).
          */
         public static void endFrame(ClientLevel clientWorld) {
                 frameCounter++;
                 bakeDeadlineNanos = 0;
-                // Re-bakes done here share the same per-frame budget the first bakes get.
-                final long rebakeDeadlineNanos = System.nanoTime() + BAKE_BUDGET_NANOS;
-
                 final long now = System.nanoTime();
+                final long workDeadlineNanos = now + BAKE_BUDGET_NANOS;
                 int rechecks = 0;
+
                 final var iterator = BAKED.reference2ObjectEntrySet().iterator();
                 while (iterator.hasNext()) {
                         final var entry = iterator.next();
@@ -177,18 +191,27 @@ public final class BakedRailRenderer implements IGui {
                         if (frameCounter - baked.lastUsedFrame > STALE_FRAMES || railWrapper == null || railWrapper.getRail() != rail) {
                                 // Out of range for a while, or the track was edited (the client data
                                 // now holds a different Rail instance for this id).
-                                baked.close();
-                                totalBakedVertices -= baked.vertexCount;
+                                removeBaked(entry.getKey(), baked);
                                 iterator.remove();
                                 continue;
                         }
                         if (baked.lightDirty) {
-                                if (System.nanoTime() < rebakeDeadlineNanos) {
-                                        final BakedRail rebaked = bake(clientWorld, rail, baked.yOffset, baked.railWidth, baked.defaultTexture, baked.u1, baked.v1, baked.u2, baked.v2);
+                                if (System.nanoTime() < workDeadlineNanos) {
+                                        final BakedRail rebaked = bake(clientWorld, rail, baked.yOffset, baked.railWidth, baked.defaultTexture, baked.u1, baked.v1, baked.u2, baked.v2, baked.vertexCount);
                                         if (rebaked != null) {
-                                                baked.close();
-                                                totalBakedVertices -= baked.vertexCount;
+                                                // Keep the old VBO drawing until the dirty rebuild lands:
+                                                // included[] still names this rail, so render() keeps
+                                                // returning true and nothing flickers or doubles.
                                                 entry.setValue(rebaked);
+                                                for (final Bucket bucket : rebaked.buckets.keySet()) {
+                                                        batchFor(rebaked.cell, bucket).dirty = true;
+                                                }
+                                        } else {
+                                                // Failed re-bake: back off for a full refresh interval.
+                                                // Retrying every frame re-walked the whole rail and
+                                                // allocated a fresh recorder set each frame.
+                                                baked.lightDirty = false;
+                                                baked.lastLightSampleNanos = now;
                                         }
                                 }
                         } else if (now - baked.lastLightSampleNanos > LIGHT_REFRESH_NANOS && rechecks < MAX_LIGHT_RECHECKS_PER_FRAME) {
@@ -199,19 +222,43 @@ public final class BakedRailRenderer implements IGui {
                                 }
                         }
                 }
+
+                int rebuilds = 0;
+                for (final Batch batch : BATCHES.values()) {
+                        if (!batch.dirty) {
+                                continue;
+                        }
+                        if (rebuilds >= MAX_DIRTY_REBUILDS_PER_FRAME || System.nanoTime() >= workDeadlineNanos) {
+                                break;
+                        }
+                        rebuild(batch);
+                        rebuilds++;
+                }
+
+                // One draw per (region, bucket) that actually has visible rails this frame.
+                // Batches with no visible rails keep their VBO for the next time the player
+                // looks back, but cost nothing now.
+                for (final Batch batch : BATCHES.values()) {
+                        if (batch.visibleRailsThisFrame > 0 && batch.model != null) {
+                                MainRenderer.renderModel(batch.models, batch.transform, 15);
+                        }
+                        batch.visibleRailsThisFrame = 0;
+                }
         }
 
         /**
-         * Drops every bake (resource reload, level change, settings change). Closing the
-         * models is idempotent, so a reload that already released every live GL buffer
-         * through {@code NewOptimizedModel#releaseAll()} is harmless.
+         * Drops every bake and every shared batch (resource reload, level change, settings
+         * change). Closing a model is idempotent, so a reload that already released all live
+         * GL buffers through {@code NewOptimizedModel#releaseAll()} is harmless.
          */
         public static void invalidate() {
-                BAKED.values().forEach(BakedRail::close);
+                BATCHES.values().forEach(Batch::close);
+                BATCHES.clear();
                 BAKED.clear();
                 UNBAKEABLE.clear();
                 totalBakedVertices = 0;
                 cachedLevel = null;
+                capBackoffUntilFrame = 0;
         }
 
         private static void maintainEnvironment(ClientLevel clientWorld) {
@@ -227,45 +274,111 @@ public final class BakedRailRenderer implements IGui {
         }
 
         @Nullable
-        private static BakedRail bake(ClientLevel clientWorld, Rail rail, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2) {
-                final Vec3 origin = new Vec3(rail.railMath.minX, rail.railMath.minY, rail.railMath.minZ);
+        private static BakedRail bake(ClientLevel clientWorld, Rail rail, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int replacedVertexCount) {
+                final long cell = cellFor(rail);
+                final Vec3 anchor = anchorFor(cell);
                 final Object2ObjectOpenHashMap<Bucket, Recorder> recorders = new Object2ObjectOpenHashMap<>();
                 final IntArrayList lights = new IntArrayList();
                 lastBakeModelsReady = true;
-                lastBakeAppendable = walk(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, lights, new Baker(recorders, origin));
+                lastBakeOverCap = false;
+                lastBakeAppendable = walk(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, lights, new Baker(recorders, anchor));
                 if (!lastBakeAppendable) {
                         return null;
                 }
 
-                final Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models = new Object2ObjectOpenHashMap<>();
-                final ObjectArrayList<NewOptimizedModel> created = new ObjectArrayList<>();
                 int vertexCount = 0;
-                for (final var entry : recorders.object2ObjectEntrySet()) {
-                        final Recorder recorder = entry.getValue();
-                        if (recorder.vertices == 0) {
-                                continue;
-                        }
+                for (final Recorder recorder : recorders.values()) {
                         vertexCount += recorder.vertices;
-                        if (totalBakedVertices + vertexCount > MAX_BAKED_VERTICES) {
-                                // Over the memory cap: free what this bake already uploaded and let
-                                // the rail stay dynamic until eviction frees budget.
-                                created.forEach(NewOptimizedModel::close);
-                                return null;
-                        }
-                        final Bucket bucket = entry.getKey();
-                        final NewOptimizedModel model = new NewOptimizedModel(bucket.texture, bucket.mode, recorder.replayer());
-                        created.add(model);
-                        models.computeIfAbsent(bucket.stage, key -> new ObjectArrayList<>()).add(model);
                 }
+                if (totalBakedVertices - replacedVertexCount + vertexCount > MAX_BAKED_VERTICES) {
+                        // Over the cap: no VBO was created, so there is nothing to close. Back
+                        // off instead of re-walking and re-recording this rail on every frame.
+                        lastBakeOverCap = true;
+                        return null;
+                }
+                totalBakedVertices += vertexCount - replacedVertexCount;
 
-                totalBakedVertices += vertexCount;
-                return new BakedRail(models, lights, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, vertexCount);
+                final BakedRail baked = new BakedRail(recorders, lights, cell, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, vertexCount);
+                for (final Bucket bucket : recorders.keySet()) {
+                        batchFor(cell, bucket).dirty = true;
+                }
+                return baked;
         }
 
         private static boolean lightsChanged(ClientLevel clientWorld, Rail rail, BakedRail baked) {
                 final IntArrayList lights = new IntArrayList();
                 walk(clientWorld, rail, baked.yOffset, baked.railWidth, baked.defaultTexture, baked.u1, baked.v1, baked.u2, baked.v2, lights, null);
                 return !lights.equals(baked.lights);
+        }
+
+        private static void removeBaked(Rail rail, BakedRail baked) {
+                totalBakedVertices -= baked.vertexCount;
+                for (final Bucket bucket : baked.buckets.keySet()) {
+                        final Batch batch = batchFor(baked.cell, bucket);
+                        batch.dirty = true;
+                        batch.included.remove(rail);
+                }
+        }
+
+        private static Batch batchFor(long cell, Bucket bucket) {
+                final BatchKey key = new BatchKey(cell, bucket.texture(), bucket.stage(), bucket.mode());
+                Batch batch = BATCHES.get(key);
+                if (batch == null) {
+                        batch = new Batch(key, anchorFor(cell));
+                        BATCHES.put(key, batch);
+                }
+                return batch;
+        }
+
+        /**
+         * Rebuilds one region bucket: concatenate every rail's recorded vertices into a
+         * single static VBO, then atomically publish it and close the previous buffer.
+         */
+        private static void rebuild(Batch batch) {
+                final Bucket bucket = batch.key.bucket();
+                final ObjectArrayList<Recorder> recorders = new ObjectArrayList<>();
+                final ReferenceOpenHashSet<Rail> included = new ReferenceOpenHashSet<>();
+                int vertexCount = 0;
+                for (final var entry : BAKED.reference2ObjectEntrySet()) {
+                        final BakedRail baked = entry.getValue();
+                        if (baked.cell != batch.key.cell()) {
+                                continue;
+                        }
+                        final Recorder recorder = baked.buckets.get(bucket);
+                        if (recorder != null && recorder.vertices > 0) {
+                                recorders.add(recorder);
+                                included.add(entry.getKey());
+                                vertexCount += recorder.vertices;
+                        }
+                }
+
+                final NewOptimizedModel oldModel = batch.model;
+                if (vertexCount == 0) {
+                        batch.model = null;
+                        batch.models.clear();
+                } else {
+                        final ObjectArrayList<Recorder> sources = recorders;
+                        final Consumer<VertexConsumer> emitter = target -> {
+                                for (int i = 0; i < sources.size(); i++) {
+                                        sources.get(i).replay(target);
+                                }
+                        };
+                        // bakedLight=true: under Radiance the captured path must not overwrite
+                        // the per-segment lightmap baked into these vertices with a flat value.
+                        final NewOptimizedModel model = new NewOptimizedModel(bucket.texture(), bucket.mode(), emitter, null, vertexCount, true);
+                        batch.model = model;
+                        final Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models = new Object2ObjectOpenHashMap<>();
+                        final ObjectArrayList<NewOptimizedModel> list = new ObjectArrayList<>();
+                        list.add(model);
+                        models.put(bucket.stage(), list);
+                        batch.models = models;
+                }
+                batch.included = included;
+                batch.vertexCount = vertexCount;
+                batch.dirty = false;
+                if (oldModel != null) {
+                        oldModel.close();
+                }
         }
 
         /**
@@ -358,20 +471,65 @@ public final class BakedRailRenderer implements IGui {
                 ), interval, offsetRadius1, offsetRadius2);
         }
 
+        private static long cellFor(Rail rail) {
+                final int cellX = Math.floorDiv((int) Math.floor(rail.railMath.minX), CELL_SIZE);
+                final int cellZ = Math.floorDiv((int) Math.floor(rail.railMath.minZ), CELL_SIZE);
+                return ((long) cellX << 32) ^ (cellZ & 0xFFFFFFFFL);
+        }
+
+        private static Vec3 anchorFor(long cell) {
+                return new Vec3((double) (int) (cell >> 32) * CELL_SIZE, 0, (double) (int) (cell & 0xFFFFFFFFL) * CELL_SIZE);
+        }
+
         private record Bucket(ResourceLocation texture, RenderStage stage, VertexFormat.Mode mode) {
         }
 
+        private record BatchKey(long cell, ResourceLocation texture, RenderStage stage, VertexFormat.Mode mode) {
+                private Bucket bucket() {
+                        return new Bucket(texture, stage, mode);
+                }
+        }
+
+        /** One shared static VBO for every rail of one region that uses this bucket. */
+        private static final class Batch {
+                private final BatchKey key;
+                private final StoredMatrixTransformations transform;
+                private Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models = new Object2ObjectOpenHashMap<>();
+                private ReferenceOpenHashSet<Rail> included = new ReferenceOpenHashSet<>();
+                @Nullable
+                private NewOptimizedModel model;
+                private int vertexCount;
+                private boolean dirty = true;
+                private int visibleRailsThisFrame;
+
+                private Batch(BatchKey key, Vec3 anchor) {
+                        this.key = key;
+                        // Only a translation: vertices were recorded relative to this anchor,
+                        // so the drain's camera-relative transform stays small and precise.
+                        this.transform = new StoredMatrixTransformations(anchor.x, anchor.y, anchor.z);
+                }
+
+                private void close() {
+                        if (model != null) {
+                                model.close();
+                                model = null;
+                        }
+                        models.clear();
+                        included.clear();
+                }
+        }
+
         /**
-         * Writes the walked geometry into one {@link Recorder} per bucket, in rail-local
-         * coordinates relative to {@code origin}.
+         * Writes the walked geometry into one {@link Recorder} per bucket, in coordinates
+         * relative to the region anchor.
          */
         private static final class Baker {
                 private final Object2ObjectOpenHashMap<Bucket, Recorder> recorders;
-                private final Vec3 origin;
+                private final Vec3 anchor;
 
-                private Baker(Object2ObjectOpenHashMap<Bucket, Recorder> recorders, Vec3 origin) {
+                private Baker(Object2ObjectOpenHashMap<Bucket, Recorder> recorders, Vec3 anchor) {
                         this.recorders = recorders;
-                        this.origin = origin;
+                        this.anchor = anchor;
                 }
 
                 /**
@@ -399,7 +557,7 @@ public final class BakedRailRenderer implements IGui {
                         if (models == null) {
                                 return;
                         }
-                        storedMatrixTransformations.transform(BAKE_POSE_STACK, origin);
+                        storedMatrixTransformations.transform(BAKE_POSE_STACK, anchor);
                         try {
                                 for (final var entry : models.object2ObjectEntrySet()) {
                                         final RenderStage stage = entry.getKey();
@@ -415,8 +573,8 @@ public final class BakedRailRenderer implements IGui {
 
                 private void quads(ResourceLocation texture, int color, int light, double x1, double y1, double z1, double x2, double y2, double z2, double x3, double y3, double z3, double x4, double y4, double z4, float u1, float v1, float u2, float v2) {
                         final Recorder recorder = recorder(new Bucket(texture, RenderStage.EXTERIOR, VertexFormat.Mode.QUADS));
-                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, origin, u1, v1, u2, v2, Direction.UP, color, light);
-                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x3, y3, z3, x2, y2, z2, x1, y1, z1, x4, y4, z4, origin, u1, v1, u2, v2, Direction.UP, color, light);
+                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, anchor, u1, v1, u2, v2, Direction.UP, color, light);
+                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x3, y3, z3, x2, y2, z2, x1, y1, z1, x4, y4, z4, anchor, u1, v1, u2, v2, Direction.UP, color, light);
                 }
 
                 private Recorder recorder(Bucket bucket) {
@@ -430,17 +588,18 @@ public final class BakedRailRenderer implements IGui {
         }
 
         /**
-         * Records the vertex stream of one bucket so it can be uploaded once into a
-         * {@link NewOptimizedModel} buffer. Attributes follow the NEW_ENTITY format the MTR
-         * model buffers use (position, colour, UV, overlay, lightmap, normal).
+         * Records the vertex stream of one bucket. Attributes follow the NEW_ENTITY format
+         * the MTR model buffers use (position, colour, UV, overlay, lightmap, normal).
+         * The recording is kept for the lifetime of the rail: a region batch is rebuilt by
+         * replaying these arrays, so no re-walk, trigonometry or light lookup is needed.
          */
         private static final class Recorder implements VertexConsumer {
-                private FloatArrayList positions = new FloatArrayList();
-                private IntArrayList colors = new IntArrayList();
-                private FloatArrayList uvs = new FloatArrayList();
-                private IntArrayList overlays = new IntArrayList();
-                private IntArrayList lights = new IntArrayList();
-                private FloatArrayList normals = new FloatArrayList();
+                private final FloatArrayList positions = new FloatArrayList();
+                private final IntArrayList colors = new IntArrayList();
+                private final FloatArrayList uvs = new FloatArrayList();
+                private final IntArrayList overlays = new IntArrayList();
+                private final IntArrayList lights = new IntArrayList();
+                private final FloatArrayList normals = new FloatArrayList();
                 private int vertices;
                 private int currentColor = ARGB_WHITE;
                 private float currentU;
@@ -520,20 +679,6 @@ public final class BakedRailRenderer implements IGui {
                         return this;
                 }
 
-                /**
-                 * @return the upload callback. On the GL path the buffer keeps the geometry, so
-                 *         the recording is released right after the single upload; under Radiance
-                 *         the model has no buffer and replays the stream every frame, so it is kept.
-                 */
-                private Consumer<VertexConsumer> replayer() {
-                        return target -> {
-                                replay(target);
-                                if (!VulkanCompat.isRadianceActive()) {
-                                        release();
-                                }
-                        };
-                }
-
                 private void replay(VertexConsumer target) {
                         for (int i = 0, p = 0, t = 0; i < vertices; i++, p += 3, t += 2) {
                                 target.addVertex(positions.getFloat(p), positions.getFloat(p + 1), positions.getFloat(p + 2))
@@ -544,24 +689,12 @@ public final class BakedRailRenderer implements IGui {
                                                 .setNormal(normals.getFloat(p), normals.getFloat(p + 1), normals.getFloat(p + 2));
                         }
                 }
-
-                private void release() {
-                        // The model keeps this recorder through its upload callback; clearing would
-                        // retain the backing arrays, so replace them with empty ones instead.
-                        positions = new FloatArrayList(0);
-                        colors = new IntArrayList(0);
-                        uvs = new FloatArrayList(0);
-                        overlays = new IntArrayList(0);
-                        lights = new IntArrayList(0);
-                        normals = new FloatArrayList(0);
-                        vertices = 0;
-                }
         }
 
         private static final class BakedRail {
-                private final Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models;
+                private final Object2ObjectOpenHashMap<Bucket, Recorder> buckets;
                 private final IntArrayList lights;
-                private final StoredMatrixTransformations transform;
+                private final long cell;
                 private final float yOffset;
                 private final float railWidth;
                 private final ResourceLocation defaultTexture;
@@ -574,9 +707,10 @@ public final class BakedRailRenderer implements IGui {
                 private long lastLightSampleNanos;
                 private boolean lightDirty;
 
-                private BakedRail(Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models, IntArrayList lights, Rail rail, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int vertexCount) {
-                        this.models = models;
+                private BakedRail(Object2ObjectOpenHashMap<Bucket, Recorder> buckets, IntArrayList lights, long cell, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int vertexCount) {
+                        this.buckets = buckets;
                         this.lights = lights;
+                        this.cell = cell;
                         this.yOffset = yOffset;
                         this.railWidth = railWidth;
                         this.defaultTexture = defaultTexture;
@@ -585,13 +719,8 @@ public final class BakedRailRenderer implements IGui {
                         this.u2 = u2;
                         this.v2 = v2;
                         this.vertexCount = vertexCount;
-                        transform = new StoredMatrixTransformations(rail.railMath.minX, rail.railMath.minY, rail.railMath.minZ);
                         lastUsedFrame = frameCounter;
                         lastLightSampleNanos = System.nanoTime();
-                }
-
-                private void close() {
-                        models.values().forEach(list -> list.forEach(NewOptimizedModel::close));
                 }
         }
 }

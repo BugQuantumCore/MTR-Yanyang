@@ -263,10 +263,12 @@ public final class RenderRails implements IGui {
         }
 
         private static void renderRailStandard(ClientLevel clientWorld, Rail rail, float yOffset, RenderState renderState, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2) {
-                // Static geometry of a rail in its normal state comes from the per-rail bake
-                // (BakedRailRenderer): one draw per (texture, stage) instead of re-deriving every
-                // half-block quad and every repeated model instance each frame. Everything that
-                // depends on the held tool (coloured / flashing rails) keeps the dynamic path.
+                // Static geometry of a rail in its normal state comes from the region-shared
+                // bake (BakedRailRenderer): one draw per (region, texture, stage, primitive
+                // mode) instead of re-deriving every half-block quad and every repeated
+                // model instance each frame. A rail whose region batches are not ready yet
+                // keeps the dynamic path for that frame; everything that depends on the held
+                // tool (coloured / flashing rails) always stays dynamic.
                 if (renderState == RenderState.NORMAL && BakedRailRenderer.render(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2)) {
                         return;
                 }

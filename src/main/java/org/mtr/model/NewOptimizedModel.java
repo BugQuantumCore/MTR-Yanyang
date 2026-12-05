@@ -65,6 +65,13 @@ public final class NewOptimizedModel {
          * {@code -1} when unknown.
          */
         private final int vertexCount;
+        /**
+         * Set for meshes whose vertex stream already carries a per-vertex baked lightmap
+         * (the shared rail-region batches). On the Radiance capture path
+         * {@link #appendCaptured} must then forward the recorded light instead of
+         * overwriting every vertex with the single per-instance light value.
+         */
+        private final boolean bakedLight;
         private static final CapturedVertexConsumer CAPTURED_CONSUMER = new CapturedVertexConsumer();
 
         /**
@@ -122,6 +129,15 @@ public final class NewOptimizedModel {
         }
 
         public NewOptimizedModel(ResourceLocation texture, VertexFormat.Mode drawMode, @Nullable Consumer<VertexConsumer> callback, @Nullable NativeModel nativeModel, int vertexCount) {
+                this(texture, drawMode, callback, nativeModel, vertexCount, false);
+        }
+
+        /**
+         * @param bakedLight {@code true} when the emitter's vertex stream carries its own
+         *                   baked lightmap and the captured (Radiance) replay must preserve
+         *                   it instead of applying the per-instance light
+         */
+        public NewOptimizedModel(ResourceLocation texture, VertexFormat.Mode drawMode, @Nullable Consumer<VertexConsumer> callback, @Nullable NativeModel nativeModel, int vertexCount, boolean bakedLight) {
                 final boolean capture = org.mtr.client.VulkanCompat.isRadianceActive();
                 this.vertexBuffer = callback == null || capture ? null : createVertexBuffer(drawMode, DefaultVertexFormat.NEW_ENTITY, callback);
                 // The emitter is retained on the GL path too (not just under Radiance): the
@@ -137,6 +153,7 @@ public final class NewOptimizedModel {
                 this.texture = texture;
                 this.nativeModel = nativeModel;
                 this.vertexCount = callback == null ? -1 : vertexCount;
+                this.bakedLight = bakedLight;
                 if (vertexBuffer != null) {
                         synchronized (LIVE_GL_MODELS) {
                                 LIVE_GL_MODELS.add(this);
@@ -226,7 +243,14 @@ public final class NewOptimizedModel {
                         CAPTURED_CONSUMER.target = target;
                         CAPTURED_CONSUMER.pose = pose;
                         CAPTURED_CONSUMER.light = light;
-                        capturedVertices.accept(CAPTURED_CONSUMER);
+                        CAPTURED_CONSUMER.preserveLight = bakedLight;
+                        try {
+                                capturedVertices.accept(CAPTURED_CONSUMER);
+                        } finally {
+                                // The consumer is shared across every model in the drain; never
+                                // leak a baked-light flag into the next (per-instance) replay.
+                                CAPTURED_CONSUMER.preserveLight = false;
+                        }
                 }
         }
 
@@ -263,7 +287,12 @@ public final class NewOptimizedModel {
                 CAPTURED_CONSUMER.target = target;
                 CAPTURED_CONSUMER.pose = pose;
                 CAPTURED_CONSUMER.light = light;
-                quadReplay.replayAsDegenerateQuads(CAPTURED_CONSUMER);
+                CAPTURED_CONSUMER.preserveLight = bakedLight;
+                try {
+                        quadReplay.replayAsDegenerateQuads(CAPTURED_CONSUMER);
+                } finally {
+                        CAPTURED_CONSUMER.preserveLight = false;
+                }
         }
 
         /** Lazily-recorded triangle stream of {@link #capturedVertices}, for {@link #appendCapturedAsQuads}. */
@@ -469,6 +498,7 @@ public final class NewOptimizedModel {
                 private VertexConsumer target;
                 private PoseStack.Pose pose;
                 private int light;
+                private boolean preserveLight;
                 private final Vector3f normal = new Vector3f();
 
                 @Override
@@ -497,7 +527,14 @@ public final class NewOptimizedModel {
 
                 @Override
                 public VertexConsumer setUv2(int u, int v) {
-                        target.setLight(light);
+                        if (preserveLight) {
+                                // The emitter already wrote a baked per-vertex lightmap
+                                // through this channel; forwarding it keeps every rail
+                                // segment's own light instead of flattening the batch.
+                                target.setUv2(u, v);
+                        } else {
+                                target.setLight(light);
+                        }
                         return this;
                 }
 

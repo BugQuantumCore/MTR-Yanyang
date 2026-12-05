@@ -15,6 +15,29 @@
 >
 > Cross-references use `path:line-range` so an IDE "Go to Line" works directly.
 
+> **Update (yanyang.22, shared region batches)** — a plain-OpenGL regression was
+> reintroduced by the post-yanyang.21 per-rail bake. Baking removed the per-frame
+> geometry walk, but it also turned every rail into its own `NewOptimizedModel`
+> group: `MainRenderer#renderModel` performs one `setupRenderState` +
+> `setDefaultUniforms` + `apply` + draw + `unbind` + `clearRenderState` round per
+> (model, stage) group, so the number of state switches and draw calls became
+> O(visible rails × buckets) instead of upstream's O((texture, layer) buckets).
+> With Iris and a shader pack each `apply` additionally re-syncs custom program
+> uniforms/UBOs. `BakedRailRenderer` now concatenates all rails of a 512-block
+> region that share a (texture, stage, primitive mode) into ONE static VBO, with
+> vertices stored relative to the region anchor and a camera-relative draw
+> transform. Steady state: one draw per (region, bucket), zero CPU vertex replay,
+> zero geometry/trigonometry/light re-derivation. Batches carry the exact set of
+> rails present in their VBO, so a newly visible rail uses the dynamic path until
+> every one of its buckets is ready — no half-drawn or double-drawn rail. Light
+> re-samples and edits only mark batches dirty; the old VBO keeps drawing until
+> the rebuild is published atomically. Bake/rebuild share a 2 ms frame budget
+> (max 8 dirty batches per frame), cap failures and failed re-bakes back off
+> instead of re-walking the same rail every frame, and the heap+GPU vertex cap is
+> 2,000,000. `NewOptimizedModel` gained a `bakedLight` flag so Radiance's captured
+> replay forwards the baked per-segment lightmap instead of flattening it. All
+> conclusions are code-path inferences; no in-game frame-time benchmark was run.
+>
 > **Update (gl-perf batch, yanyang.20)** — the OpenGL frame-time regression against
 > upstream 4.1.x is closed. Root cause: the yanyang.19 multi-instance batching replayed
 > every queued mesh instance through the shared `BufferBuilder` each frame — the right
