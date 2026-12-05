@@ -59,9 +59,16 @@ AppleClang、MSVC 等异构工具链），并按编译器能力自动探测可�
 同时通过 `check_ipo_supported` 在支持时开启 Release 的 LTO/IPO，并提供
 `WRVK_ENABLE_LTO` 开关。
 
-需要明确：语言标准档位本身不改变机器码质量，代码生成收益来自 IPO 与 Release
-优化选项；选取最高档是为了让解析/网格热路径可使用 `constexpr` 数学、
-`std::span` / `string_view` 与新版标准库实现，并非宣称标准号带来帧率提升。
+需要明确：语言标准档位本身不改变机器码质量，代码生成层面可量化的收益来自
+Release 优化与 IPO（后者至少减小产物体积）；选取最高档是为了让解析/网格热路径
+可使用 `constexpr` 数学、`std::span` / `string_view` 与新版标准库实现，并非宣称
+标准号带来帧率提升。
+
+本机 GCC 15.3.0 实测（`wrobj_tests` 各运行 30 次）：`-O3 -flto` 下 `-std=c++17`
+平均 18.6 ms、`-std=c++26` 平均 18.5 ms；同为 C++26 时关闭 IPO 平均 18.3 ms、
+开启 IPO 18.4 ms——两组差异均在测量噪声内，C++26 不劣于 C++17，因此选择编译器
+支持的最高档不会牺牲执行性能；开启 IPO 后可执行文件由 429,564 字节降至
+395,706 字节（−7.9%）。该微基准仅覆盖原生解析/网格用例，不代表游戏帧率。
 
 ## 五、TSC（`tsc-1.21.x`）审查与 pinned ref
 
@@ -71,14 +78,18 @@ AppleClang、MSVC 等异构工具链），并按编译器能力自动探测可�
 轨道倾角/时序计算；`long` 版本的 `totalDegrees * ceilDiv(...)` 与 `min - result`
 在极值下可静默溢出并把结果钉到窗口边界。现补齐全部输入有限性检查、以
 `Math.addExact/subtractExact/multiplyExact` 保护整数路径并在溢出时安全回退，新增
-单元测试覆盖 NaN/Infinity、整数溢出与正常环绕。构建工作流钉住的 TSC 提交同步
-更新为本次提交。
+单元测试覆盖 NaN/Infinity、整数溢出与正常环绕。两个构建工作流钉住的 TSC 提交由
+`8713f624dbe2a2708d841ba3e902dcf4e72e5eb5` 同步更新为
+`f216f168c4d42005f45384c45526f78f91ec545b`。
 
 ## 六、验证与限制
 
-- 本地：Java 语法校验、Stonecutter 1.21.1 / 1.21.4 双目标预处理校验、Gradle 完整
-  构建与单元测试、原生 CMake 构建与 ctest（见本次构建记录）。
-- GitHub Actions：四目标构建、七平台原生库、发布来源校验。
+- 本地：Java 语法校验、Stonecutter 1.21.1 / 1.21.4 双目标预处理校验、TSC 的
+  Gradle 单元测试、原生 CMake 配置与编译（GCC 15.3.0、自动选定 C++26、LTO）
+  及 `wrobj` ctest；C++17 / C++26 产物运行耗时对比见 §四。Windows 本机 Rust
+  默认目标为 MSVC ABI，与 MinGW 链接用例不兼容，`wrvk` 链接与 Rust 传输测试
+  交由 CI 的 Windows / Linux 作业完成。
+- GitHub Actions：四目标模组构建、七平台原生库、发布来源校验。
 - **性能结论限定**：本版全部性能结论均为渲染代码路径与调用次数推断，未进行实机
   帧时间基准测试；不以「实测提升 X%」表述。
 - macOS arm64 库仍由 Intel runner 交叉编译，该平台的 ctest 不在 CI 运行（与
