@@ -134,6 +134,17 @@ public class Main {
 	}
 
 	/**
+	 * The simulators driven by this instance, in dimension order. Exposed so an embedding
+	 * mod can inspect live simulation state (for example jammed-route detection for an
+	 * in-game conflict panel) through {@link Simulator#run}, without reflection. The list
+	 * itself is immutable; all per-simulator state must still be read on the simulator
+	 * thread via {@link Simulator#run(Runnable)}.
+	 */
+	public ObjectImmutableList<Simulator> getSimulators() {
+		return simulators;
+	}
+
+	/**
 	 * Tick every simulator exactly once on the calling thread. Used by the embedding mod when
 	 * the host process drives simulation pacing itself (Minecraft server tick).
 	 */
