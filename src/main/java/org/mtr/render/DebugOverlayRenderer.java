@@ -1,8 +1,8 @@
 package org.mtr.render;
 
-import net.minecraft.client.Font;
-import net.minecraft.client.GuiGraphics;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
 import org.mtr.Keys;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.client.VulkanCompat;
