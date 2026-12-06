@@ -605,7 +605,7 @@ public final class MapComponent extends UIComponent {
 				color = Color.LIGHT_GRAY;
 			}
 
-			final Vector position = headPosition.position();
+			final org.mtr.core.tool.Vector position = headPosition.position();
 			drawFromWorldCoords(position.x(), position.z(), VEHICLE_MARKER_SIZE / 2F, VEHICLE_MARKER_SIZE / 2F, (x, y) -> {
 				matrixStack.pushPose();
 				matrixStack.translate(0, 0, 4);

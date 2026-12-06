@@ -3,7 +3,6 @@ package org.mtr.render;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.core.BlockPos;
@@ -254,9 +253,7 @@ public final class BakedRailRenderer implements IGui {
                 final long recheckStartNanos = now;
                 int rechecks = 0;
 
-                final var profiler = Minecraft.getInstance().getProfiler();
-                profiler.push("mtr.railBakeEndFrame");
-                try {
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.railBakeEndFrame")) {
                         final var iterator = BAKED.reference2ObjectEntrySet().iterator();
                         while (iterator.hasNext()) {
                                 final var entry = iterator.next();
@@ -337,8 +334,6 @@ public final class BakedRailRenderer implements IGui {
                                 }
                                 batch.visibleRailsThisFrame = 0;
                         }
-                } finally {
-                        profiler.pop();
                 }
         }
 
@@ -454,12 +449,8 @@ public final class BakedRailRenderer implements IGui {
 
         @Nullable
         private static BakedRail bake(ClientLevel clientWorld, Rail rail, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int replacedVertexCount) {
-                final var profiler = Minecraft.getInstance().getProfiler();
-                profiler.push("mtr.railBake");
-                try {
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.railBake")) {
                         return bakeInner(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, replacedVertexCount);
-                } finally {
-                        profiler.pop();
                 }
         }
 

@@ -259,9 +259,7 @@ public class MainRenderer {
                 // profiler tree gets one "mtr" section per frame with the domain renderers and
                 // the draw drains as children, so a sampling profiler attributes time to
                 // "vehicle simulation" vs "model drain" vs "rail baking" instead of one blob.
-                final var profiler = net.minecraft.client.Minecraft.getInstance().getProfiler();
-                profiler.push("mtr");
-                try {
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr")) {
 
                 // Idempotent, auto-detected: brings up the native Vulkan pipeline when
                 // VulkanMod is driving the frame; a no-op on the GL path. Also
@@ -358,33 +356,33 @@ public class MainRenderer {
                 // for the whole client, so a failure in one renderer (vehicles, lifts, rails,
                 // passengers, models) is logged once and the frame continues without it. The
                 // scheduled draws drained below keep their own per-draw guard.
-                profiler.push("mtr.vehicles");
-                runGuarded("vehicles", () -> RenderVehicles.render(millisElapsed, cameraShakeOffset));
-                profiler.pop();
-                profiler.push("mtr.lifts");
-                runGuarded("lifts", () -> RenderLifts.render(millisElapsed, cameraShakeOffset));
-                profiler.pop();
-                profiler.push("mtr.rails");
-                runGuarded("rails", () -> RenderRails.render(matrixStack, vertexConsumerProvider, offset));
-                profiler.pop();
-                profiler.push("mtr.passengers");
-                runGuarded("passengers", RenderPassengers::render);
-                profiler.pop();
-                profiler.push("mtr.modelsOpaque");
-                try {
-                        runGuarded("models-opaque", () -> renderModel(matrixStack, MODEL_RENDERS, offset));
-                } finally {
-                        MODEL_RENDERS.clear();
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.vehicles")) {
+                        runGuarded("vehicles", () -> RenderVehicles.render(millisElapsed, cameraShakeOffset));
                 }
-                profiler.pop();
-                profiler.push("mtr.modelsTranslucent");
-                try {
-                        runGuarded("models-translucent", () -> renderModel(matrixStack, MODEL_RENDERS_TRANSLUCENT, offset));
-                } finally {
-                        MODEL_RENDERS_TRANSLUCENT.clear();
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.lifts")) {
+                        runGuarded("lifts", () -> RenderLifts.render(millisElapsed, cameraShakeOffset));
                 }
-                profiler.pop();
-                profiler.push("mtr.scheduled");
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.rails")) {
+                        runGuarded("rails", () -> RenderRails.render(matrixStack, vertexConsumerProvider, offset));
+                }
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.passengers")) {
+                        runGuarded("passengers", RenderPassengers::render);
+                }
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.modelsOpaque")) {
+                        try {
+                                runGuarded("models-opaque", () -> renderModel(matrixStack, MODEL_RENDERS, offset));
+                        } finally {
+                                MODEL_RENDERS.clear();
+                        }
+                }
+                try (final ProfilerSection ignored = ProfilerSection.push("mtr.modelsTranslucent")) {
+                        try {
+                                runGuarded("models-translucent", () -> renderModel(matrixStack, MODEL_RENDERS_TRANSLUCENT, offset));
+                        } finally {
+                                MODEL_RENDERS_TRANSLUCENT.clear();
+                        }
+                }
+                try (final ProfilerSection scheduledSection = ProfilerSection.push("mtr.scheduled")) {
 
                 for (int i = 0; i < TOTAL_RENDER_STAGES; i++) {
                         final ObjectArrayList<Object2ObjectLinkedOpenHashMap<ResourceLocation, ObjectArrayList<ScheduledRender>>> rendersList = RENDERS.get(i);
@@ -434,7 +432,7 @@ public class MainRenderer {
                         }
                 }
 
-                profiler.pop();
+                }
 
                 CURRENT_TEXT_RENDERS.forEach(scheduledTextRender -> {
                         try {
@@ -446,8 +444,6 @@ public class MainRenderer {
                         }
                 });
                 statTextDraws = CURRENT_TEXT_RENDERS.size();
-                } finally {
-                        profiler.pop();
                 }
         }
 
