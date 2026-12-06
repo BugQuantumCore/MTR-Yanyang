@@ -1,7 +1,9 @@
 package org.mtr;
 
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.tree.LiteralCommandNode;
 import lombok.Getter;
 import net.minecraft.commands.CommandSourceStack;
@@ -114,6 +116,7 @@ public final class MTR {
                 RegistryServer.setupPackets();
                 RegistryServer.registerPacket(PacketAddBalance.class, PacketAddBalance::new);
                 RegistryServer.registerPacket(PacketApplyRailAction.class, PacketApplyRailAction::new);
+                RegistryServer.registerPacket(PacketBenchmark.class, PacketBenchmark::new);
                 RegistryServer.registerPacket(PacketBlockRails.class, PacketBlockRails::new);
                 RegistryServer.registerPacket(PacketBroadcastRailActions.class, PacketBroadcastRailActions::new);
                 RegistryServer.registerPacket(PacketCheckRouteIdHasDisabledAnnouncements.class, PacketCheckRouteIdHasDisabledAnnouncements::new);
@@ -124,6 +127,7 @@ public final class MTR {
                 RegistryServer.registerPacket(PacketDepotGenerate.class, PacketDepotGenerate::new);
                 RegistryServer.registerPacket(PacketDriveTrain.class, PacketDriveTrain::new);
                 RegistryServer.registerPacket(PacketFetchArrivals.class, PacketFetchArrivals::new);
+                RegistryServer.registerPacket(PacketFetchConflicts.class, PacketFetchConflicts::new);
                 RegistryServer.registerPacket(PacketForwardClientRequest.class, PacketForwardClientRequest::new);
                 RegistryServer.registerPacket(PacketUpdateKeyDispenserConfig.class, PacketUpdateKeyDispenserConfig::new);
                 RegistryServer.registerPacket(PacketGetUniqueWorldId.class, PacketGetUniqueWorldId::new);
@@ -158,6 +162,22 @@ public final class MTR {
                                         .then(depotOperationFromCommand(Commands.literal("clearTrains"), DepotOperation.CLEAR))
                                         // Instant deploy depot(s) by name
                                         .then(depotOperationFromCommand(Commands.literal("instantDeploy"), DepotOperation.INSTANT_DEPLOY))
+                                        // Start a client-side frame-time benchmark on the requesting player's client
+                                        .then(Commands.literal("benchmark")
+                                                .then(Commands.literal("start").then(Commands.argument("seconds", IntegerArgumentType.integer(10, 600)).executes(context -> startBenchmark(context, false))))
+                                                .then(Commands.literal("orbit").then(Commands.argument("seconds", IntegerArgumentType.integer(10, 600)).executes(context -> startBenchmark(context, true))))
+                                                .then(Commands.literal("stop").executes(context -> {
+                                                    final ServerPlayer serverPlayer = context.getSource().getPlayerOrException();
+                                                    RegistryServer.sendPacketToClient(serverPlayer, new PacketBenchmark(false, 0, false));
+                                                    context.getSource().sendSuccess(() -> Component.literal("Benchmark stop requested"), true);
+                                                    return 1;
+                                                })))
+                                        // Send the live timetable conflict snapshot to the requesting player's client
+                                        .then(Commands.literal("conflicts").executes(context -> {
+                                                    final ServerPlayer serverPlayer = context.getSource().getPlayerOrException();
+                                                    RegistryServer.sendPacketToClient(serverPlayer, new PacketFetchConflicts(org.mtr.data.SimulationConflicts.getSnapshot()));
+                                                    return 1;
+                                                }))
                                         // Force copy a world backup from one folder another
                                         .then(Commands.literal("restoreWorld").requires(serverCommandSource -> serverCommandSource.hasPermission(4)).then(Commands.argument("worldDirectory", StringArgumentType.string()).then(Commands.argument("backupDirectory", StringArgumentType.string()).executes(contextHandler -> {
                                                 final Path runPath = contextHandler.getSource().getServer().getServerDirectory();
@@ -264,6 +284,7 @@ public final class MTR {
                         }
 
                         ArrivalsCacheServer.tickAll();
+                        org.mtr.data.SimulationConflicts.tick();
                         serverTick++;
 
                         if (main != null) {
@@ -408,6 +429,16 @@ public final class MTR {
                 return Integer.toHexString(new Random().nextInt());
         }
 
+        /**
+         * @return the embedded simulation core, or {@code null} before the server started or on
+         *         the logical client — readers must hop onto the simulator thread through
+         *         {@link Main#getSimulators()} + {@code Simulator#run} for live state
+         */
+        @Nullable
+        public static Main getMain() {
+                return main;
+        }
+
         private static LiteralCommandNode<CommandSourceStack> depotOperationFromCommand(LiteralArgumentBuilder<CommandSourceStack> commandBuilder, DepotOperation depotOperation) {
                 return commandBuilder.requires(serverCommandSource -> serverCommandSource.hasPermission(2)).then(Commands.literal("allDepots").executes(contextHandler -> {
                         contextHandler.getSource().sendSuccess(depotOperation.translationHolderAll::getText, true);
@@ -423,6 +454,14 @@ public final class MTR {
                 final DepotOperationByName depotOperationByName = new DepotOperationByName();
                 depotOperationByName.setFilter(filter);
                 sendMessageC2S(depotOperation.operation, world.getServer(), world, depotOperationByName, null, null);
+                return 1;
+        }
+
+        private static int startBenchmark(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context, boolean orbit) throws CommandSyntaxException {
+                final ServerPlayer serverPlayer = context.getSource().getPlayerOrException();
+                final int seconds = IntegerArgumentType.getInteger(context, "seconds");
+                RegistryServer.sendPacketToClient(serverPlayer, new PacketBenchmark(true, seconds, orbit));
+                context.getSource().sendSuccess(() -> Component.literal(String.format("Benchmark started on %s for %d seconds%s", serverPlayer.getName().getString(), seconds, orbit ? " (orbiting camera)" : "")), true);
                 return 1;
         }
 

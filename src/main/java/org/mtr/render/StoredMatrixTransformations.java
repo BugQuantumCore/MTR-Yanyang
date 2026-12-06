@@ -39,6 +39,22 @@ public class StoredMatrixTransformations {
 		transformations.add(transformation);
 	}
 
+	/**
+	 * The world-space anchor this transform translates to (before any added
+	 * transformations) — used for distance sorting of translucent draw groups.
+	 */
+	public double getX() {
+		return initialTranslateX;
+	}
+
+	public double getY() {
+		return initialTranslateY;
+	}
+
+	public double getZ() {
+		return initialTranslateZ;
+	}
+
 	public void add(StoredMatrixTransformations storedMatrixTransformations) {
 		transformations.addAll(storedMatrixTransformations.transformations);
 	}

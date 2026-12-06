@@ -359,6 +359,10 @@ public final class MTRClient {
                         gameMillis += millisElapsed;
                         BetaWarningScreen.handle();
 
+                        while (org.mtr.registry.KeyBindings.TOGGLE_DEBUG_OVERLAY.consumeClick()) {
+                                org.mtr.render.DebugOverlayRenderer.toggle();
+                        }
+
                         if (mapTileProvider != null) {
                                 mapTileProvider.tick();
                         }
@@ -405,6 +409,8 @@ public final class MTRClient {
                         if (mapTileProvider != null) {
                                 mapTileProvider.getTile(chunk.getPos().getWorldPosition());
                         }
+                        // Freshly loaded chunk light invalidates the baked rail geometry around it.
+                        org.mtr.render.BakedRailRenderer.onChunkLoaded(chunk.getPos().x, chunk.getPos().z);
                 });
 
                 EventRegistryClient.registerResourceReloadEvent(() -> {
@@ -417,7 +423,10 @@ public final class MTRClient {
                 });
                 EventRegistryClient.registerWorldRenderEvent(MainRenderer::render);
                 EventRegistryClient.registerWorldRenderEndEvent(BlockEntityRenderCulling::end);
-                EventRegistryClient.registerHudLayerRenderEvent(context -> DrivingGuiRenderer.render(context));
+                EventRegistryClient.registerHudLayerRenderEvent(context -> {
+                        DrivingGuiRenderer.render(context);
+                        org.mtr.render.DebugOverlayRenderer.render(context);
+                });
 
                 Config.init(Minecraft.getInstance().gameDirectory.toPath());
 

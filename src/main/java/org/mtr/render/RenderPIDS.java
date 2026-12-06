@@ -44,6 +44,11 @@ public class RenderPIDS<T extends BlockPIDSBase.BlockEntityBase> extends BlockEn
 	public static final int SWITCH_LANGUAGE_TICKS = 60;
 	private static final int STATIONS_PER_PAGE = 10;
 	private static final int SWITCH_PAGE_TICKS = 120;
+	/** Width of the real-time occupancy column on PIDS rows that have room for it. */
+	private static final float OCCUPANCY_WIDTH = 24;
+	private static final Color OCCUPANCY_LOW = new Color(0x55FF55);
+	private static final Color OCCUPANCY_MEDIUM = new Color(0xFFFF55);
+	private static final Color OCCUPANCY_HIGH = new Color(0xFF5555);
 
 	public RenderPIDS(float startX, float startY, float startZ, float maxHeight, int maxWidth, boolean rotate90, float textPadding) {
 		this.startX = startX;
@@ -241,21 +246,28 @@ public class RenderPIDS<T extends BlockPIDSBase.BlockEntityBase> extends BlockEn
 							if (i % 2 == 0) {
 								renderText(matrixStack, destinationFormatted, color, maxWidth * scale / 16, HorizontalAlignment.LEFT);
 							} else {
+								final int occupancy = getOccupancyPercentage(arrivalResponse);
+								if (occupancy >= 0) {
+									renderText(matrixStack, String.format("%d%%", occupancy), occupancyColor(occupancy), OCCUPANCY_WIDTH, HorizontalAlignment.RIGHT);
+									matrixStack.translate(OCCUPANCY_WIDTH, 0, 0);
+								}
 								if (hasDifferentCarLengths) {
 									renderText(matrixStack, carLengthString, Color.RED, 32, HorizontalAlignment.LEFT);
 									matrixStack.translate(32, 0, 0);
 								}
-								renderText(matrixStack, arrivalString, color, maxWidth * scale / 16 - (hasDifferentCarLengths ? 32 : 0), HorizontalAlignment.RIGHT);
+								renderText(matrixStack, arrivalString, color, maxWidth * scale / 16 - (hasDifferentCarLengths ? 32 : 0) - (occupancy >= 0 ? OCCUPANCY_WIDTH : 0), HorizontalAlignment.RIGHT);
 							}
 						} else {
 							final boolean showPlatformNumber = entity instanceof BlockArrivalProjectorBase.BlockEntityArrivalProjectorBase;
+							final int occupancy = getOccupancyPercentage(arrivalResponse);
+							final boolean showOccupancy = occupancy >= 0;
 
 							if (entity.showArrivalNumber()) {
 								renderText(matrixStack, String.valueOf(arrivalIndex), color, 12, HorizontalAlignment.LEFT);
 								matrixStack.translate(12, 0, 0);
 							}
 
-							final float destinationWidth = maxWidth * scale / 16 - 40 - (hasDifferentCarLengths || showPlatformNumber ? showPlatformNumber ? 16 : 32 : 0) - (entity.showArrivalNumber() ? 12 : 0);
+							final float destinationWidth = maxWidth * scale / 16 - 40 - (showOccupancy ? OCCUPANCY_WIDTH : 0) - (hasDifferentCarLengths || showPlatformNumber ? showPlatformNumber ? 16 : 32 : 0) - (entity.showArrivalNumber() ? 12 : 0);
 							renderText(matrixStack, destinationFormatted, color, destinationWidth, HorizontalAlignment.LEFT);
 							matrixStack.translate(destinationWidth, 0, 0);
 
@@ -269,6 +281,13 @@ public class RenderPIDS<T extends BlockPIDSBase.BlockEntityBase> extends BlockEn
 								}
 							}
 
+							if (showOccupancy) {
+								// Real-time load factor from the simulation (passengers / capacity summed over
+								// the arriving consist); green below 60 %, yellow below 90 %, red from 90 %.
+								renderText(matrixStack, String.format("%d%%", occupancy), occupancyColor(occupancy), OCCUPANCY_WIDTH, HorizontalAlignment.RIGHT);
+								matrixStack.translate(OCCUPANCY_WIDTH, 0, 0);
+							}
+
 							renderText(matrixStack, arrivalString, color, 40, HorizontalAlignment.RIGHT);
 						}
 					}
@@ -280,6 +299,24 @@ public class RenderPIDS<T extends BlockPIDSBase.BlockEntityBase> extends BlockEn
 				matrixStack.popPose();
 			}
 		}
+	}
+
+	/**
+	 * Real-time load factor of the arriving consist, from the per-car passenger counts and
+	 * capacities the arrivals response already carries: 0-100, or -1 when the response has no
+	 * capacity data (unspawned / continuous-movement departures).
+	 */
+	private static int getOccupancyPercentage(ArrivalResponse arrivalResponse) {
+		final double[] totals = new double[2];
+		arrivalResponse.iterateCarDetails(carDetails -> {
+			totals[0] += carDetails.getCapacity();
+			totals[1] += carDetails.getPassengerCount();
+		});
+		return totals[0] <= 0 ? -1 : (int) Math.round(totals[1] * 100 / totals[0]);
+	}
+
+	private static Color occupancyColor(int occupancy) {
+		return occupancy >= 90 ? OCCUPANCY_HIGH : occupancy >= 60 ? OCCUPANCY_MEDIUM : OCCUPANCY_LOW;
 	}
 
 	private void renderText(PoseStack matrixStack, String text, Color color, float availableWidth, HorizontalAlignment horizontalAlignment) {

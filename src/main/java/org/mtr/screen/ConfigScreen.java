@@ -23,6 +23,9 @@ public final class ConfigScreen extends SingleTabBackgroundScreenBase {
         private final Client client = Config.getClient();
         private final NumberInputComponent dynamicTextureResolutionInputComponent;
         private final NumberInputComponent trainOscillationInputComponent;
+        private final NumberInputComponent railBakeCellSizeInputComponent;
+        private final NumberInputComponent railBakeBudgetInputComponent;
+        private final NumberInputComponent railBakeMaxVerticesInputComponent;
 
         private static final int LEFT_WIDTH = 96;
 
@@ -41,6 +44,11 @@ public final class ConfigScreen extends SingleTabBackgroundScreenBase {
                 createCheckbox(TranslationProvider.OPTIONS_MTR_DEFAULT_RAIL_3D.getString(), client.getDefaultRail3D(), client::toggleDefaultRail3D);
                 createCheckbox(TranslationProvider.OPTIONS_MTR_USE_MTR_FONT.getString(), client.getUseMTRFont(), client::toggleUseMTRFont);
                 createCheckbox(TranslationProvider.OPTIONS_MTR_DISABLE_SHADOWS_FOR_SHADERS.getString(), client.getDisableShadowsForShaders(), client::toggleDisableShadowsForShaders);
+
+                railBakeCellSizeInputComponent = createNumberInput(TranslationProvider.OPTIONS_MTR_RAIL_BAKE_CELL_SIZE.getString(), Client.RAIL_BAKE_CELL_SIZE_MAX, client.getRailBakeCellSize());
+                railBakeBudgetInputComponent = createNumberInput(TranslationProvider.OPTIONS_MTR_RAIL_BAKE_BUDGET.getString(), Client.RAIL_BAKE_BUDGET_MAX_NANOS / 1_000_000, client.getRailBakeBudgetNanos() / 1_000_000);
+                railBakeMaxVerticesInputComponent = createNumberInput(TranslationProvider.OPTIONS_MTR_RAIL_BAKE_MAX_VERTICES.getString(), Client.RAIL_BAKE_MAX_VERTICES_MAX / 1_000_000, client.getRailBakeMaxVertices() / 1_000_000);
+
                 createNativeCommMethodOptions();
 
                 final ButtonComponent supportButton = (ButtonComponent) new ButtonComponent(true)
@@ -56,6 +64,9 @@ public final class ConfigScreen extends SingleTabBackgroundScreenBase {
         public void onScreenClose() {
                 client.setDynamicTextureResolution((int) dynamicTextureResolutionInputComponent.getValue());
                 client.setVehicleOscillationMultiplier(trainOscillationInputComponent.getValue() / 100);
+                client.setRailBakeCellSize((int) railBakeCellSizeInputComponent.getValue());
+                client.setRailBakeBudgetNanos((long) railBakeBudgetInputComponent.getValue() * 1_000_000);
+                client.setRailBakeMaxVertices((int) railBakeMaxVerticesInputComponent.getValue() * 1_000_000);
                 DynamicTextureCache.instance.refresh();
                 Config.save();
                 super.onScreenClose();

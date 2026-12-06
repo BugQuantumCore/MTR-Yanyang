@@ -8,6 +8,21 @@ public final class Client extends ClientSchema {
 
         public static final int DYNAMIC_RESOLUTION_COUNT = 8;
         public static final int TRAIN_OSCILLATION_COUNT = 150;
+        /**
+         * Rail geometry baking (BakedRailRenderer): the size of the spatial regions the static
+         * rail geometry is baked into, the per-frame bake budget and the total baked-vertex cap.
+         * The defaults reproduce the previous hard-coded behaviour (2M vertices keeps the heap
+         * and GPU copies under ~150 MB); the effective vertex cap is additionally scaled by
+         * the JVM heap size (see {@link #getRailBakeMaxVertices()}).
+         */
+        public static final int RAIL_BAKE_CELL_SIZE_MIN = 64;
+        public static final int RAIL_BAKE_CELL_SIZE_MAX = 2048;
+        public static final int RAIL_BAKE_CELL_SIZE_DEFAULT = 512;
+        public static final long RAIL_BAKE_BUDGET_MIN_NANOS = 250_000L;
+        public static final long RAIL_BAKE_BUDGET_MAX_NANOS = 10_000_000L;
+        public static final int RAIL_BAKE_MAX_VERTICES_MIN = 100_000;
+        public static final int RAIL_BAKE_MAX_VERTICES_MAX = 32_000_000;
+        public static final int RAIL_BAKE_MAX_VERTICES_DEFAULT = 2_000_000;
 
         public Client(ReaderBase readerBase) {
                 super(readerBase);
@@ -45,6 +60,47 @@ public final class Client extends ClientSchema {
 
         public int getDynamicTextureResolution() {
                 return (int) dynamicTextureResolution;
+        }
+
+        /**
+         * @return the spatial cell size (in blocks) the static rail geometry is baked into;
+         *         smaller cells cull more aggressively behind the camera at the cost of more
+         *         draw calls, larger cells share more geometry per draw
+         */
+        public int getRailBakeCellSize() {
+                return (int) Math.max(RAIL_BAKE_CELL_SIZE_MIN, Math.min((long) railBakeCellSize, RAIL_BAKE_CELL_SIZE_MAX));
+        }
+
+        /**
+         * @return the per-frame time budget (in nanoseconds) rail geometry baking may spend
+         *         before falling back to the dynamic path for the rest of the frame
+         */
+        public long getRailBakeBudgetNanos() {
+                return Math.max(RAIL_BAKE_BUDGET_MIN_NANOS, Math.min((long) railBakeBudgetNanos, RAIL_BAKE_BUDGET_MAX_NANOS));
+        }
+
+        /**
+         * @return the total baked-vertex cap. The configured value is the cap for a 2 GiB heap
+         *         and scales linearly (clamped to 0.5x-2x) with the JVM max heap size, so large
+         *         modpacks with generous heaps keep more rail geometry resident while small
+         *         installations do not commit buffers they cannot afford.
+         */
+        public int getRailBakeMaxVertices() {
+                final long configured = Math.max(RAIL_BAKE_MAX_VERTICES_MIN, Math.min((long) railBakeMaxVertices, RAIL_BAKE_MAX_VERTICES_MAX));
+                final double heapScale = Math.max(0.5, Math.min(2, Runtime.getRuntime().maxMemory() / (double) (2L * 1024 * 1024 * 1024)));
+                return (int) Math.min((long) RAIL_BAKE_MAX_VERTICES_MAX, Math.round(configured * heapScale));
+        }
+
+        public void setRailBakeCellSize(int railBakeCellSize) {
+                this.railBakeCellSize = railBakeCellSize;
+        }
+
+        public void setRailBakeBudgetNanos(long railBakeBudgetNanos) {
+                this.railBakeBudgetNanos = railBakeBudgetNanos;
+        }
+
+        public void setRailBakeMaxVertices(int railBakeMaxVertices) {
+                this.railBakeMaxVertices = railBakeMaxVertices;
         }
 
         public double getVehicleOscillationMultiplier() {

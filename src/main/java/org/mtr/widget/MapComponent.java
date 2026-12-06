@@ -94,6 +94,11 @@ public final class MapComponent extends UIComponent {
 	private final ListComponent<Siding> sidingsPopupListComponent;
 
 	private static final int PLAYER_ARROW_SIZE = 6;
+	private static final float VEHICLE_MARKER_SIZE = 5;
+	/** Load-factor colours for the vehicle overlay: green below 60 %, yellow below 90 %, red from 90 %. */
+	private static final Color VEHICLE_OCCUPANCY_LOW = new Color(0x55FF55);
+	private static final Color VEHICLE_OCCUPANCY_MEDIUM = new Color(0xFFFF55);
+	private static final Color VEHICLE_OCCUPANCY_HIGH = new Color(0xFF5555);
 	private static final int POPUP_MAX_WIDTH = 128;
 	private static final int POPUP_MAX_HEIGHT = 96;
 	private static final int SCALE_UPPER_LIMIT = 64;
@@ -362,6 +367,10 @@ public final class MapComponent extends UIComponent {
 			drawSavedRails(drawing, deferredRenders, flatPositionToSidingsMap, !showPopup && editingArea == null && editingRoute == null ? hoverSidings : null, mouseX, mouseY);
 		}
 
+		// Vehicles, coloured by their real-time load factor (passengers / capacity from
+		// the live simulation data the client already holds)
+		drawVehicles(matrixStack, left, top);
+
 		// Stations, depots, homes, and landmarks
 		final boolean canHoverAreas = !showPopup && editingArea == null && editingRoute == null && hoverPlatforms.isEmpty() && hoverSidings.isEmpty();
 		if (showStations) {
@@ -566,6 +575,44 @@ public final class MapComponent extends UIComponent {
 		final double left = (mouseX - getWidth() / 2D) / guiAnimationScale.getCurrentValue() + guiAnimationX.getCurrentValue();
 		final double right = (mouseY - getHeight() / 2D) / guiAnimationScale.getCurrentValue() + guiAnimationY.getCurrentValue();
 		return new DoubleDoubleImmutablePair(left, right);
+	}
+
+	/**
+	 * Draws one small marker per vehicle the client knows about, coloured by its real-time
+	 * load factor — passengers on board (from the simulation data the client already holds)
+	 * divided by the consist capacity. Grey when the occupancy is unknown (no capacity
+	 * data), otherwise green below 60 %, yellow below 90 %, red from 90 %.
+	 */
+	private void drawVehicles(PoseStack matrixStack, float left, float top) {
+		final MinecraftClientData minecraftClientData = MinecraftClientData.getInstance();
+		minecraftClientData.vehicles.forEach(vehicle -> {
+			final Vehicle.PositionAndTiltAngle headPosition = vehicle.getHeadPositionAndTiltAngle();
+			if (headPosition == null) {
+				return;
+			}
+
+			long capacity = 0;
+			for (final VehicleCar vehicleCar : vehicle.vehicleExtraData.immutableVehicleCars) {
+				capacity += vehicleCar.getCapacity();
+			}
+
+			final Color color;
+			if (capacity > 0) {
+				final ObjectArrayList<Passenger> passengers = minecraftClientData.vehicleIdToPassengers.get(vehicle.getId());
+				final int occupancy = (int) Math.round((passengers == null ? 0 : passengers.size()) * 100D / capacity);
+				color = occupancy >= 90 ? VEHICLE_OCCUPANCY_HIGH : occupancy >= 60 ? VEHICLE_OCCUPANCY_MEDIUM : VEHICLE_OCCUPANCY_LOW;
+			} else {
+				color = Color.LIGHT_GRAY;
+			}
+
+			final Vector position = headPosition.position();
+			drawFromWorldCoords(position.x(), position.z(), VEHICLE_MARKER_SIZE / 2F, VEHICLE_MARKER_SIZE / 2F, (x, y) -> {
+				matrixStack.pushPose();
+				matrixStack.translate(0, 0, 4);
+				new Drawing(matrixStack, RenderType.gui()).setVerticesWH(left + x - VEHICLE_MARKER_SIZE / 2F, top + y - VEHICLE_MARKER_SIZE / 2F, VEHICLE_MARKER_SIZE, VEHICLE_MARKER_SIZE).setColor(color).draw();
+				matrixStack.popPose();
+			});
+		});
 	}
 
 	private void drawFromWorldCoords(double worldX, double worldZ, double xPadding, double yPadding, BiConsumer<Double, Double> callback) {

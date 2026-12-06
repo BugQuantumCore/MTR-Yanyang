@@ -15,6 +15,64 @@
 >
 > Cross-references use `path:line-range` so an IDE "Go to Line" works directly.
 
+> **Update (per-segment region split, frustum culling, config, observability)** —
+> the yanyang.22 region batches kept the whole rail in its bounding-box-min region;
+> the follow-up batch extends the region model and adds the instrumentation the fork
+> lacked:
+>
+> - **Per-segment region assignment** (`BakedRailRenderer`): each segment and each
+>   repeated model instance joins the region containing its centre, so a rail longer
+>   than the region size contributes its geometry to every region it passes through.
+>   A long tunnel no longer uploads or draws its far-off-screen part from the
+>   min-corner region's batch.
+> - **Batch frustum culling**: every batch records the exact world-space bounds of the
+>   vertices it was built from, and the per-frame draw pass tests them against the
+>   vanilla level frustum captured by `BlockEntityRenderCulling` (fail-open outside a
+>   world render, so shadow passes and hand rendering simply draw everything). Distance
+>   culling stays per rail in `RenderRails`; the batch test only removes what the view
+>   cone cannot see.
+> - **Configurable bake parameters**: region size (default 512, 64-2048), per-frame
+>   bake budget (default 2 ms) and the baked vertex cap (default 2,000,000, matching
+>   the yanyang.22 tightening) moved to client config entries with number sliders in
+>   the mod options screen. The effective vertex cap scales with the JVM max heap (the
+>   configured value is the cap for a 2 GiB heap, scaled 0.5x-2x). Changing the region
+>   size invalidates and rebuilds everything.
+> - **Light refresh, event-assisted and time-boxed**: chunk load events mark baked
+>   rails intersecting the chunk (expanded by the 15-block light propagation radius)
+>   dirty immediately; the staggered re-sample fallback is time-boxed (0.5 ms/frame,
+>   256-rail hard cap) instead of a fixed 4-per-frame count — on a large network the
+>   full refresh cycle scales with machine speed instead of taking tens of seconds.
+>   A true per-light-update event would need a `LevelLightEngine` hook (mixin); the
+>   chunk event plus the time-boxed poll covers the same cases without one.
+> - **Translucent ordering**: translucent model groups (glass, light strips,
+>   translucent rail batches) drain back-to-front by the distance of their reference
+>   transform. With merged batches the previous unsorted drain let the hash order
+>   decide the blend; the sort restores painter's ordering at batch granularity.
+> - **Radiance fast replay for pure translations**: region batches draw with a pure
+>   translation, so the captured (Radiance) replay folds the pose into three additions
+>   per vertex and passes normals through untouched instead of running a 4x4 transform
+>   and a normal-matrix pass per vertex
+>   (`NewOptimizedModel#appendCapturedTranslated`, orthogonal to the `bakedLight`
+>   preservation). Native-side capture sharing remains the follow-up — it needs
+>   `native/` changes and the seven-platform native CI.
+> - **Render debug overlay** (F3-style, bound to F8 / `key.mtr.toggle_debug_overlay`):
+>   per-frame model groups, instance draws, batched / native / captured groups,
+>   scheduled and text draws, baked rails / batches (drawn vs frustum-culled), baked
+>   vertices against the cap, bake time (including batch rebuilds), light re-checks,
+>   dynamic-path fallbacks and the effective region / budget values. "It stutters"
+>   reports can now carry numbers without a reproduction environment.
+> - **Profiler sections** (`mtr`, `mtr.vehicles`, `mtr.lifts`, `mtr.rails`,
+>   `mtr.passengers`, `mtr.modelsOpaque`, `mtr.modelsTranslucent`, `mtr.scheduled`,
+>   `mtr.railBake`, `mtr.railBakeEndFrame`): Spark and other sampling profilers can
+>   now attribute MTR time per pipeline stage instead of one blob.
+> - **Benchmark harness** (`/mtr benchmark start|orbit|stop`): records frame intervals
+>   into a JSON report (percentiles, dropped frames, environment classification, world
+>   counts) under `mtr-benchmarks/`; `tools/benchmark_compare.py` turns two reports
+>   into a pass/fail gate (default p95 1.10x + 0.5 ms). See `docs/BENCHMARK.md`.
+>
+> All conclusions are code-path inferences pending benchmark reports; the harness above
+> is the tool that can produce them.
+>
 > **Update (yanyang.22, shared region batches)** — a plain-OpenGL regression was
 > reintroduced by the post-yanyang.21 per-rail bake. Baking removed the per-frame
 > geometry walk, but it also turned every rail into its own `NewOptimizedModel`

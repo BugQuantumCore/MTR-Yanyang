@@ -61,6 +61,16 @@ public final class BlockEntityRenderCulling {
 	}
 
 	/**
+	 * @param world the level the geometry lives in
+	 * @param box   the world-space bounding box of the geometry
+	 * @return whether geometry with the given bounding box may be visible this frame
+	 */
+	public static boolean isVisible(ClientLevel world, AABB box) {
+		final Frame frame = FRAME.get();
+		return frame == null || frame.world != world || frame.frustum == null || frame.frustum.isVisible(box);
+	}
+
+	/**
 	 * Returns the per-frame route map span cache for the given renderer, shared by every
 	 * block entity using it, or {@code null} if no frame is active.
 	 */

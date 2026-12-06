@@ -27,6 +27,18 @@
             "type": "integer",
             "default": 2
         },
+        "railBakeCellSize": {
+            "type": "integer",
+            "default": 512
+        },
+        "railBakeBudgetNanos": {
+            "type": "integer",
+            "default": 2000000
+        },
+        "railBakeMaxVertices": {
+            "type": "integer",
+            "default": 2000000
+        },
         "defaultRail3D": {
             "type": "boolean",
             "default": true

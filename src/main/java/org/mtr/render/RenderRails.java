@@ -82,6 +82,9 @@ public final class RenderRails implements IGui {
 
                 final boolean holdingRailRelated = isHoldingRailRelated(clientPlayerEntity);
 
+                // Reset the per-frame rail-baking statistics displayed by the debug overlay.
+                BakedRailRenderer.beginFrame();
+
                 // Finding visible rails.
                 //
                 // Cull each rail as a whole against its axis-aligned bounding box rather than

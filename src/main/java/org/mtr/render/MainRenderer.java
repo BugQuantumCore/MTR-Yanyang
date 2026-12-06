@@ -15,6 +15,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
 import org.mtr.MTRClient;
@@ -26,6 +27,7 @@ import org.mtr.data.ArrivalsCacheClient;
 import org.mtr.data.IGui;
 import org.mtr.generated.lang.TranslationProvider;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectIntImmutablePair;
@@ -187,6 +189,30 @@ public class MainRenderer {
         private static final Set<String> LOGGED_RENDER_FAILURES = Collections.synchronizedSet(new HashSet<>());
         private static final int LOGGED_RENDER_FAILURES_LIMIT = 128;
 
+        /**
+         * Per-frame render statistics for the debug overlay ({@link DebugOverlayRenderer}).
+         * Reset by {@link #resetFrameStats} at the start of each frame.
+         */
+        private static int statModelGroups;
+        private static int statInstanceDraws;
+        private static int statBatchedGroups;
+        private static int statNativeInstances;
+        private static int statCapturedGroups;
+        private static int statScheduledDraws;
+        private static int statTextDraws;
+        /**
+         * Camera position used to sort translucent model groups back-to-front; written once
+         * per drain, read by {@link #compareTranslucentGroupsBackToFront}.
+         */
+        private static double translucentSortCameraX;
+        private static double translucentSortCameraY;
+        private static double translucentSortCameraZ;
+        /**
+         * Reusable scratch list for the translucent back-to-front sort — entries are the live
+         * map entries of the current translucent queue, valid only inside the drain.
+         */
+        private static final ObjectArrayList<Object2ObjectMap.Entry<NewOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>>>> TRANSLUCENT_SORT_SCRATCH = new ObjectArrayList<>();
+
         static {
                 for (int i = 0; i < TOTAL_RENDER_STAGES; i++) {
                         final int renderStageCount = QUEUED_RENDER_LAYERS.length;
@@ -224,6 +250,18 @@ public class MainRenderer {
                 if (clientWorld == null || clientPlayerEntity == null) {
                         return;
                 }
+
+                resetFrameStats();
+                DebugOverlayRenderer.tickFrame();
+                org.mtr.tool.BenchmarkManager.frame();
+
+                // Spark / F3-compatible profiler sections around the MTR frame: the vanilla
+                // profiler tree gets one "mtr" section per frame with the domain renderers and
+                // the draw drains as children, so a sampling profiler attributes time to
+                // "vehicle simulation" vs "model drain" vs "rail baking" instead of one blob.
+                final var profiler = net.minecraft.client.Minecraft.getInstance().getProfiler();
+                profiler.push("mtr");
+                try {
 
                 // Idempotent, auto-detected: brings up the native Vulkan pipeline when
                 // VulkanMod is driving the frame; a no-op on the GL path. Also
@@ -320,21 +358,33 @@ public class MainRenderer {
                 // for the whole client, so a failure in one renderer (vehicles, lifts, rails,
                 // passengers, models) is logged once and the frame continues without it. The
                 // scheduled draws drained below keep their own per-draw guard.
+                profiler.push("mtr.vehicles");
                 runGuarded("vehicles", () -> RenderVehicles.render(millisElapsed, cameraShakeOffset));
+                profiler.pop();
+                profiler.push("mtr.lifts");
                 runGuarded("lifts", () -> RenderLifts.render(millisElapsed, cameraShakeOffset));
+                profiler.pop();
+                profiler.push("mtr.rails");
                 runGuarded("rails", () -> RenderRails.render(matrixStack, vertexConsumerProvider, offset));
+                profiler.pop();
+                profiler.push("mtr.passengers");
                 runGuarded("passengers", RenderPassengers::render);
-
+                profiler.pop();
+                profiler.push("mtr.modelsOpaque");
                 try {
                         runGuarded("models-opaque", () -> renderModel(matrixStack, MODEL_RENDERS, offset));
                 } finally {
                         MODEL_RENDERS.clear();
                 }
+                profiler.pop();
+                profiler.push("mtr.modelsTranslucent");
                 try {
                         runGuarded("models-translucent", () -> renderModel(matrixStack, MODEL_RENDERS_TRANSLUCENT, offset));
                 } finally {
                         MODEL_RENDERS_TRANSLUCENT.clear();
                 }
+                profiler.pop();
+                profiler.push("mtr.scheduled");
 
                 for (int i = 0; i < TOTAL_RENDER_STAGES; i++) {
                         final ObjectArrayList<Object2ObjectLinkedOpenHashMap<ResourceLocation, ObjectArrayList<ScheduledRender>>> rendersList = RENDERS.get(i);
@@ -372,6 +422,7 @@ public class MainRenderer {
                                         // getBuffer round-trip through the buffer source was pure overhead
                                         // (one call per scheduled draw, thousands per frame).
                                         final VertexConsumer buffer = vertexConsumerProvider.getBuffer(renderLayer);
+                                        statScheduledDraws += value.size();
                                         value.forEach(renderer -> {
                                                 try {
                                                         renderer.accept(matrixStack, buffer, offset);
@@ -383,6 +434,8 @@ public class MainRenderer {
                         }
                 }
 
+                profiler.pop();
+
                 CURRENT_TEXT_RENDERS.forEach(scheduledTextRender -> {
                         try {
                                 scheduledTextRender.accept(matrixStack, offset);
@@ -392,6 +445,10 @@ public class MainRenderer {
                                 logRenderFailure("(text)", t);
                         }
                 });
+                statTextDraws = CURRENT_TEXT_RENDERS.size();
+                } finally {
+                        profiler.pop();
+                }
         }
 
         /**
@@ -653,6 +710,16 @@ public class MainRenderer {
                 return getFlashingColor(new Color(color), multiplier).getRGB();
         }
 
+        private static boolean isTranslationOnly(Matrix4f matrix) {
+                // Column-major (JOML): the rotation/scaling part must be the identity and the
+                // projection row must stay (0, 0, 0, 1); the translation column (m30/m31/m32) is
+                // exactly what the fast replay folds in.
+                return matrix.m00() == 1 && matrix.m11() == 1 && matrix.m22() == 1 && matrix.m33() == 1
+                                && matrix.m01() == 0 && matrix.m02() == 0 && matrix.m03() == 0
+                                && matrix.m10() == 0 && matrix.m12() == 0 && matrix.m13() == 0
+                                && matrix.m20() == 0 && matrix.m21() == 0 && matrix.m23() == 0;
+        }
+
         private static void renderModel(PoseStack matrixStack, Object2ObjectOpenHashMap<NewOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>>> modelRenders, Vec3 offset) {
                 // Beryl is the shader layer OF the Vulkan environment: it redirects the
                 // entity-family pipelines of VulkanMod's translated GL and only ever runs on
@@ -699,16 +766,28 @@ public class MainRenderer {
                         org.mtr.nativeobj.NativeTextureManager.INSTANCE.flushDirty();
                 }
                 try {
-                        modelRenders.forEach((newOptimizedModel, modelsForRenderStage) -> modelsForRenderStage.forEach((renderStage, renderDetails) -> {
-                                try {
-                                        renderModelEntries(matrixStack, nativeRecorder, berylActive, batchingBeneficial, plainGlDraws, lightStagesNeedNewEntity, newOptimizedModel, renderStage, renderDetails, offset);
-                                } catch (Throwable t) {
-                                        // The direct VBO path and the native queue have no per-draw guard of
-                                        // their own; without this a single broken model (disposed buffer,
-                                        // failed texture bind, bad pose) would take the whole world render down.
-                                        logScheduledRenderFailure(newOptimizedModel.texture, stageToQueuedRenderLayer(renderStage, lightStagesNeedNewEntity), t);
+                        if (modelRenders == MODEL_RENDERS_TRANSLUCENT && modelRenders.size() > 1) {
+                                // Translucent groups (glass, light strips, translucent rail cells) draw
+                                // back-to-front: the merged buffers sort at cell granularity, and the
+                                // vanilla entity-sorting that used to approximate this cannot see
+                                // inside a single draw. Sorting the groups by the distance of their
+                                // reference transform keeps the blend order stable and correct for
+                                // everything larger than one cell.
+                                final Vec3 cameraPosition = net.minecraft.client.Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+                                translucentSortCameraX = cameraPosition.x;
+                                translucentSortCameraY = cameraPosition.y;
+                                translucentSortCameraZ = cameraPosition.z;
+                                TRANSLUCENT_SORT_SCRATCH.clear();
+                                modelRenders.object2ObjectEntrySet().forEach(TRANSLUCENT_SORT_SCRATCH::add);
+                                Collections.sort(TRANSLUCENT_SORT_SCRATCH, MainRenderer::compareTranslucentGroupsBackToFront);
+                                for (int i = 0; i < TRANSLUCENT_SORT_SCRATCH.size(); i++) {
+                                        final var sortEntry = TRANSLUCENT_SORT_SCRATCH.get(i);
+                                        renderModelGroup(matrixStack, nativeRecorder, berylActive, batchingBeneficial, plainGlDraws, lightStagesNeedNewEntity, sortEntry.getKey(), sortEntry.getValue(), offset);
                                 }
-                        }));
+                                TRANSLUCENT_SORT_SCRATCH.clear();
+                        } else {
+                                modelRenders.forEach((newOptimizedModel, modelsForRenderStage) -> renderModelGroup(matrixStack, nativeRecorder, berylActive, batchingBeneficial, plainGlDraws, lightStagesNeedNewEntity, newOptimizedModel, modelsForRenderStage, offset));
+                        }
                 } finally {
                         // Always flush (or drop) the queued native items so a failed drain never
                         // leaks last frame's items into the next one.
@@ -718,9 +797,45 @@ public class MainRenderer {
                 }
         }
 
+        private static void renderModelGroup(PoseStack matrixStack, @Nullable NativeFrameRecorder nativeRecorder, boolean berylActive, boolean batchingBeneficial, boolean plainGlDraws, boolean lightStagesNeedNewEntity, NewOptimizedModel newOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>> modelsForRenderStage, Vec3 offset) {
+                modelsForRenderStage.forEach((renderStage, renderDetails) -> {
+                        try {
+                                statModelGroups++;
+                                renderModelEntries(matrixStack, nativeRecorder, berylActive, batchingBeneficial, plainGlDraws, lightStagesNeedNewEntity, newOptimizedModel, renderStage, renderDetails, offset);
+                        } catch (Throwable t) {
+                                // The direct VBO path and the native queue have no per-draw guard of
+                                // their own; without this a single broken model (disposed buffer,
+                                // failed texture bind, bad pose) would take the whole world render down.
+                                logScheduledRenderFailure(newOptimizedModel.texture, stageToQueuedRenderLayer(renderStage, lightStagesNeedNewEntity), t);
+                        }
+                });
+        }
+
+        /**
+         * Orders two queued model groups far-to-near by the distance of their reference
+         * transform to the camera (see the translucent drain in {@link #renderModel}).
+         */
+        private static int compareTranslucentGroupsBackToFront(Object2ObjectMap.Entry<NewOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>>> group1, Object2ObjectMap.Entry<NewOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>>> group2) {
+                return Double.compare(translucentGroupDistanceSq(group2), translucentGroupDistanceSq(group1));
+        }
+
+        private static double translucentGroupDistanceSq(Object2ObjectMap.Entry<NewOptimizedModel, Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>>>> group) {
+                for (final ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> renderDetails : group.getValue().values()) {
+                        if (!renderDetails.isEmpty()) {
+                                final StoredMatrixTransformations transform = renderDetails.get(0).left();
+                                final double dx = transform.getX() - translucentSortCameraX;
+                                final double dy = transform.getY() - translucentSortCameraY;
+                                final double dz = transform.getZ() - translucentSortCameraZ;
+                                return dx * dx + dy * dy + dz * dz;
+                        }
+                }
+                return Double.NEGATIVE_INFINITY;
+        }
+
         private static void renderModelEntries(PoseStack matrixStack, @Nullable NativeFrameRecorder nativeRecorder, boolean berylActive, boolean batchingBeneficial, boolean plainGlDraws, boolean lightStagesNeedNewEntity, NewOptimizedModel newOptimizedModel, RenderStage renderStage, ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> renderDetails, Vec3 offset) {
                 final org.mtr.nativeobj.NativeModel nativeModel = newOptimizedModel.getNativeModel();
                 if (nativeRecorder != null && nativeModel != null) {
+                        statNativeInstances += renderDetails.size();
                         renderDetails.forEach(renderDetailsEntry -> {
                                 renderDetailsEntry.left().transform(matrixStack, offset);
                                 try {
@@ -757,10 +872,21 @@ public class MainRenderer {
                         case EXTERIOR -> MoreRenderLayers.getExterior(texture);
                 };
                 if (newOptimizedModel.usesCapturedRendering()) {
+                        statCapturedGroups++;
                         newOptimizedModel.renderCaptured(renderLayer, consumer -> renderDetails.forEach(renderDetailsEntry -> {
                                 renderDetailsEntry.left().transform(matrixStack, offset);
                                 try {
-                                        newOptimizedModel.appendCaptured(consumer, matrixStack.last(), renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt()));
+                                        final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt());
+                                        final Matrix4f poseMatrix = matrixStack.last().pose();
+                                        if (isTranslationOnly(poseMatrix)) {
+                                                // Baked rail cells (and any other purely translated instance) skip
+                                                // the per-vertex matrix and normal transforms on the Radiance
+                                                // capture path — the translation is folded into the replay, so the
+                                                // Java-side vertex work stays proportionate to the cell size.
+                                                newOptimizedModel.appendCapturedTranslated(consumer, poseMatrix.m30(), poseMatrix.m31(), poseMatrix.m32(), packedLight);
+                                        } else {
+                                                newOptimizedModel.appendCaptured(consumer, matrixStack.last(), packedLight);
+                                        }
                                 } finally {
                                         matrixStack.popPose();
                                 }
@@ -794,6 +920,8 @@ public class MainRenderer {
                                 && (modelDrawMode == VertexFormat.Mode.QUADS || modelDrawMode == VertexFormat.Mode.TRIANGLES)
                                 && isQuadBasedQueuedLayer(replayLayer)) {
                         final ObjectArrayList<ObjectIntImmutablePair<StoredMatrixTransformations>> batchDetails = renderDetails;
+                        statBatchedGroups++;
+                        statInstanceDraws += batchDetails.size();
                         scheduleRender(texture, false, replayLayer, (ms, vc, off) -> {
                                 for (int i = 0; i < batchDetails.size(); i++) {
                                         final ObjectIntImmutablePair<StoredMatrixTransformations> renderDetailsEntry = batchDetails.get(i);
@@ -838,6 +966,7 @@ public class MainRenderer {
                                         }
                                 });
                         } else {
+                                statInstanceDraws += renderDetails.size();
                                 renderDetails.forEach(renderDetailsEntry -> {
                                         renderDetailsEntry.left().transform(matrixStack, offset);
                                         // Per-draw dimming travels through ColorModulator. While Beryl drives
@@ -863,6 +992,48 @@ public class MainRenderer {
                         }
                         renderLayer.clearRenderState();
                 }
+        }
+
+        /**
+         * Resets the per-frame render statistics; called once at the start of
+         * {@link #render} so the debug overlay always shows the current frame.
+         */
+        private static void resetFrameStats() {
+                statModelGroups = 0;
+                statInstanceDraws = 0;
+                statBatchedGroups = 0;
+                statNativeInstances = 0;
+                statCapturedGroups = 0;
+                statScheduledDraws = 0;
+                statTextDraws = 0;
+        }
+
+        public static int getStatModelGroups() {
+                return statModelGroups;
+        }
+
+        public static int getStatInstanceDraws() {
+                return statInstanceDraws;
+        }
+
+        public static int getStatBatchedGroups() {
+                return statBatchedGroups;
+        }
+
+        public static int getStatNativeInstances() {
+                return statNativeInstances;
+        }
+
+        public static int getStatCapturedGroups() {
+                return statCapturedGroups;
+        }
+
+        public static int getStatScheduledDraws() {
+                return statScheduledDraws;
+        }
+
+        public static int getStatTextDraws() {
+                return statTextDraws;
         }
 
         private static long getMillisElapsed() {

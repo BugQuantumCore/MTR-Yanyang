@@ -3,12 +3,14 @@ package org.mtr.render;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -23,6 +25,7 @@ import org.mtr.core.data.TransportMode;
 import org.mtr.data.IGui;
 import org.mtr.libraries.it.unimi.dsi.fastutil.floats.FloatArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntArrayList;
+import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
@@ -50,43 +53,76 @@ import java.util.function.Consumer;
  * this fork showed against upstream 4.1.0-beta-2.</p>
  *
  * <p><b>What this does instead.</b> Every rail is still walked exactly once and its
- * geometry recorded, but all rails that fall in the same {@value #CELL_SIZE}-block
- * region and share a (texture, render stage, primitive mode) bucket are concatenated
- * into <em>one</em> static VBO. Per frame the drain sees one model and one draw call per
+ * geometry recorded, but all geometry that falls in the same region (a
+ * {@code options.mtr.rail_bake_cell_size}-block cell, default {@value #DEFAULT_CELL_SIZE})
+ * and shares a (texture, render stage, primitive mode) bucket is concatenated into
+ * <em>one</em> static VBO. Per frame the drain sees one model and one draw call per
  * (region, bucket), not per rail: the same asymptotics as upstream's shared
  * BufferBuilder path, with none of its per-frame geometry, trigonometry or light work.
  * Vertices are stored relative to the region anchor, so the per-draw transform stays
  * camera-relative and float precision is preserved even in far-off worlds.</p>
  *
+ * <p><b>Region assignment is per segment, not per rail.</b> A rail longer than the region
+ * size is split at region boundaries: each segment and each repeated model instance is
+ * assigned to the region containing its centre, so a long tunnel or bridge contributes
+ * its geometry to (and is drawn from) every region it passes through — no batch carries
+ * the far-off-screen part of a rail, and a batch's bounds stay tight.</p>
+ *
+ * <p><b>Culling.</b> Each batch tracks the exact world-space bounds of the vertices it
+ * was built from, and the per-frame draw pass frustum-tests them against the vanilla
+ * level frustum captured by {@link BlockEntityRenderCulling} (fail-open outside a world
+ * render, so shadow passes and hand rendering simply draw everything). Distance culling
+ * stays per rail in {@code RenderRails}; regions with no visible rails cost nothing.</p>
+ *
  * <p><b>Consistency.</b> A {@link Batch} carries the exact set of rails whose geometry
  * is in its VBO ({@code included}). A rail is handed to the dynamic path until every
- * one of its buckets is present in a ready batch; once batched it is never drawn twice.
- * Light re-samples and rail edits only mark batches dirty — the old VBO keeps drawing
- * (slightly stale light for a few frames) until the rebuild lands, so nothing flickers
- * or disappears. Rebuilds are spread across frames under a time budget and replace the
- * VBO atomically; the previous model is closed only after the new one is published.</p>
+ * one of its (region, bucket) pairs is present in a ready batch that was built with this
+ * rail; once batched it is never drawn twice. Light re-samples and rail edits only mark
+ * batches dirty — the old VBO keeps drawing (slightly stale light for a few frames)
+ * until the rebuild lands, so nothing flickers or disappears. Rebuilds are spread
+ * across frames under a time budget and replace the VBO atomically; the previous model
+ * is closed only after the new one is published.</p>
  *
- * <p><b>Freshness / budgets.</b> Bakes and rebuilds share a {@value #BAKE_BUDGET_NANOS}-ns
- * per-frame budget, capped total vertices ({@value #MAX_BAKED_VERTICES}), a staggered
- * light re-sample ({@value #LIGHT_REFRESH_NANOS}), and LRU eviction after
- * {@value #STALE_FRAMES} idle frames. A cap or rebuild failure backs off instead of
- * re-walking the same rail every frame. Resource reloads, dimension changes and the
- * default-3D-rail setting invalidate everything. Held-tool overlays (coloured /
- * flashing rails, arrows, signal lines, nodes, stats) stay on the dynamic path.</p>
+ * <p><b>Freshness / budgets.</b> Bakes and rebuilds share a per-frame budget
+ * ({@code options.mtr.rail_bake_budget}, default {@value #DEFAULT_BAKE_BUDGET_NANOS} ns),
+ * a capped total vertex count ({@code options.mtr.rail_bake_max_vertices}, scaled by the
+ * JVM heap size), a staggered light re-sample ({@value #LIGHT_REFRESH_NANOS} — also
+ * triggered immediately for rails around a freshly loaded chunk), and LRU eviction
+ * after {@value #STALE_FRAMES} idle frames. The staggered re-sample is time-boxed
+ * ({@value #LIGHT_RECHECK_BUDGET_NANOS} per frame) instead of a fixed rail count, so a
+ * large network refreshes in proportion to the machine instead of taking tens of
+ * seconds. A cap or rebuild failure backs off instead of re-walking the same rail every
+ * frame. Resource reloads, dimension changes, cell-size changes and the default-3D-rail
+ * setting invalidate everything. Held-tool overlays (coloured / flashing rails,
+ * arrows, signal lines, nodes, stats) stay on the dynamic path.</p>
+ *
+ * <p><b>Statistics.</b> Per-frame counters (drawn / frustum-culled batches, bakes and
+ * rebuilds, bake time, light re-checks, dynamic-path fallbacks) feed the render debug
+ * overlay ({@link DebugOverlayRenderer}) so a "it stutters" report can be answered with
+ * numbers.</p>
  */
 public final class BakedRailRenderer implements IGui {
 
-        private static final long BAKE_BUDGET_NANOS = 2_000_000L;
+        private static final long DEFAULT_BAKE_BUDGET_NANOS = 2_000_000L;
+        private static final int DEFAULT_CELL_SIZE = 512;
         private static final long LIGHT_REFRESH_NANOS = 4_000_000_000L;
-        private static final int MAX_LIGHT_RECHECKS_PER_FRAME = 4;
+        /**
+         * Time the staggered light re-sample may spend per frame. A fixed rail count made
+         * the full-network refresh latency proportional to the network size (hundreds of
+         * rails at 4 per frame is tens of seconds); a time box keeps the same worst-case
+         * frame cost while letting fast machines refresh the whole network in seconds.
+         */
+        private static final long LIGHT_RECHECK_BUDGET_NANOS = 500_000L;
+        private static final int MAX_LIGHT_RECHECKS_PER_FRAME = 256;
         private static final int MAX_DIRTY_REBUILDS_PER_FRAME = 8;
         private static final int STALE_FRAMES = 600;
-        /** One vertex is 36 bytes in NEW_ENTITY; 2M keeps heap + GPU copies under ~150 MB. */
-        private static final int MAX_BAKED_VERTICES = 2_000_000;
-        /** Spatial anchor granularity. One draw call per (cell, bucket), not per rail. */
-        private static final int CELL_SIZE = 512;
         private static final long CAP_BACKOFF_FRAMES = 120;
         private static final double LIGHT_REFERENCE_OFFSET = 0.1;
+        /**
+         * Light propagates 15 blocks, so a chunk loading can change the baked light of
+         * rails up to this far outside the chunk's own bounds.
+         */
+        private static final double CHUNK_LIGHT_BLEED = 16;
 
         /**
          * Identity-keyed: core data classes may define equality by id, and two different
@@ -102,6 +138,7 @@ public final class BakedRailRenderer implements IGui {
         @Nullable
         private static ClientLevel cachedLevel;
         private static boolean cachedDefaultRail3D;
+        private static int cachedCellSize;
         private static long bakeDeadlineNanos;
         private static boolean lastBakeAppendable;
         private static boolean lastBakeModelsReady = true;
@@ -109,12 +146,35 @@ public final class BakedRailRenderer implements IGui {
         private static final PoseStack BAKE_POSE_STACK = new PoseStack();
         private static final Vector3f BAKE_VECTOR = new Vector3f();
 
+        // Per-frame statistics for the debug overlay; reset by beginFrame() every frame.
+        private static int statDrawnBatches;
+        private static int statCulledBatches;
+        private static int statDynamicFallbacks;
+        private static int statLightRechecks;
+        private static int statBakes;
+        private static int statRebuilds;
+        private static long statBakeNanos;
+
         private BakedRailRenderer() {
         }
 
         /**
-         * Draws the static geometry of {@code rail} from a shared region batch, baking it
-         * first if needed.
+         * Starts a new frame: resets the per-frame statistics. Called once per frame from
+         * {@code RenderRails#render} before any rail is drawn.
+         */
+        public static void beginFrame() {
+                statDrawnBatches = 0;
+                statCulledBatches = 0;
+                statDynamicFallbacks = 0;
+                statLightRechecks = 0;
+                statBakes = 0;
+                statRebuilds = 0;
+                statBakeNanos = 0;
+        }
+
+        /**
+         * Draws the static geometry of {@code rail} from its shared region batches,
+         * baking it first if needed.
          *
          * @return {@code true} when the rail is fully covered by ready batches and the
          *         caller must not run the dynamic path; {@code false} when the dynamic
@@ -133,9 +193,13 @@ public final class BakedRailRenderer implements IGui {
                 BakedRail baked = BAKED.get(rail);
                 if (baked == null) {
                         if (frameCounter < capBackoffUntilFrame || System.nanoTime() >= bakeDeadlineNanos) {
+                                statDynamicFallbacks++;
                                 return false;
                         }
+                        final long bakeStartNanos = System.nanoTime();
                         baked = bake(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, 0);
+                        statBakeNanos += System.nanoTime() - bakeStartNanos;
+                        statBakes++;
                         if (baked == null) {
                                 if (!lastBakeAppendable && lastBakeModelsReady) {
                                         // A model without a replayable vertex stream never bakes;
@@ -146,23 +210,29 @@ public final class BakedRailRenderer implements IGui {
                                 if (lastBakeOverCap) {
                                         capBackoffUntilFrame = frameCounter + CAP_BACKOFF_FRAMES;
                                 }
+                                statDynamicFallbacks++;
                                 return false;
                         }
                         BAKED.put(rail, baked);
                 }
                 baked.lastUsedFrame = frameCounter;
 
-                // A rail is handed over to the batches only when EVERY one of its buckets is
-                // present in a ready VBO that was built with this rail. Otherwise the dynamic
-                // path draws the whole rail and no batch may claim it (no half-drawn / double
-                // drawn rail). Collect first, then mark the batches visible in one pass.
-                final ObjectArrayList<Batch> readyBatches = new ObjectArrayList<>(baked.buckets.size());
-                for (final Bucket bucket : baked.buckets.keySet()) {
-                        final Batch batch = batchFor(baked.cell, bucket);
-                        if (batch.model == null || !batch.included.contains(rail)) {
-                                return false;
+                // A rail is handed over to the batches only when EVERY one of its (region,
+                // bucket) pairs is present in a ready VBO that was built with this rail.
+                // Otherwise the dynamic path draws the whole rail and no batch may claim it
+                // (no half-drawn / double drawn rail). Collect first, then mark the batches
+                // visible in one pass; batches whose bounds fail the frustum test in
+                // endFrame simply draw nothing, and with them only the off-screen regions
+                // of this rail.
+                final ObjectArrayList<Batch> readyBatches = new ObjectArrayList<>();
+                for (final var cellEntry : baked.bucketsByCell.long2ObjectEntrySet()) {
+                        for (final Bucket bucket : cellEntry.getValue().keySet()) {
+                                final Batch batch = batchFor(cellEntry.getLongKey(), bucket);
+                                if (batch.model == null || !batch.included.contains(rail)) {
+                                        return false;
+                                }
+                                readyBatches.add(batch);
                         }
-                        readyBatches.add(batch);
                 }
                 for (int i = 0; i < readyBatches.size(); i++) {
                         readyBatches.get(i).visibleRailsThisFrame++;
@@ -172,78 +242,124 @@ public final class BakedRailRenderer implements IGui {
 
         /**
          * Ends the frame: evicts idle rails, runs the staggered light re-sample, rebuilds
-         * dirty region batches within the frame budget, then queues one draw per visible
-         * batch through the normal model drain (so every renderer keeps its own path).
+         * dirty region batches within the frame budget, then queues one draw per visible,
+         * frustum-intersecting batch through the normal model drain (so every renderer
+         * keeps its own path).
          */
         public static void endFrame(ClientLevel clientWorld) {
                 frameCounter++;
                 bakeDeadlineNanos = 0;
                 final long now = System.nanoTime();
-                final long workDeadlineNanos = now + BAKE_BUDGET_NANOS;
+                final long workDeadlineNanos = now + effectiveBakeBudgetNanos();
+                final long recheckStartNanos = now;
                 int rechecks = 0;
 
-                final var iterator = BAKED.reference2ObjectEntrySet().iterator();
-                while (iterator.hasNext()) {
-                        final var entry = iterator.next();
-                        final BakedRail baked = entry.getValue();
-                        final Rail rail = entry.getKey();
-                        final RailWrapper railWrapper = MinecraftClientData.getInstance().railWrapperList.get(rail.getHexId());
-                        if (frameCounter - baked.lastUsedFrame > STALE_FRAMES || railWrapper == null || railWrapper.getRail() != rail) {
-                                // Out of range for a while, or the track was edited (the client data
-                                // now holds a different Rail instance for this id).
-                                removeBaked(entry.getKey(), baked);
-                                iterator.remove();
-                                continue;
-                        }
-                        if (baked.lightDirty) {
-                                if (System.nanoTime() < workDeadlineNanos) {
-                                        final BakedRail rebaked = bake(clientWorld, rail, baked.yOffset, baked.railWidth, baked.defaultTexture, baked.u1, baked.v1, baked.u2, baked.v2, baked.vertexCount);
-                                        if (rebaked != null) {
-                                                // Keep the old VBO drawing until the dirty rebuild lands:
-                                                // included[] still names this rail, so render() keeps
-                                                // returning true and nothing flickers or doubles.
-                                                entry.setValue(rebaked);
-                                                for (final Bucket bucket : rebaked.buckets.keySet()) {
-                                                        batchFor(rebaked.cell, bucket).dirty = true;
+                final var profiler = Minecraft.getInstance().getProfiler();
+                profiler.push("mtr.railBakeEndFrame");
+                try {
+                        final var iterator = BAKED.reference2ObjectEntrySet().iterator();
+                        while (iterator.hasNext()) {
+                                final var entry = iterator.next();
+                                final BakedRail baked = entry.getValue();
+                                final Rail rail = entry.getKey();
+                                final RailWrapper railWrapper = MinecraftClientData.getInstance().railWrapperList.get(rail.getHexId());
+                                if (frameCounter - baked.lastUsedFrame > STALE_FRAMES || railWrapper == null || railWrapper.getRail() != rail) {
+                                        // Out of range for a while, or the track was edited (the client data
+                                        // now holds a different Rail instance for this id).
+                                        removeBaked(entry.getKey(), baked);
+                                        iterator.remove();
+                                        continue;
+                                }
+                                if (baked.lightDirty) {
+                                        if (System.nanoTime() < workDeadlineNanos) {
+                                                final long bakeStartNanos = System.nanoTime();
+                                                final BakedRail rebaked = bake(clientWorld, rail, baked.yOffset, baked.railWidth, baked.defaultTexture, baked.u1, baked.v1, baked.u2, baked.v2, baked.vertexCount);
+                                                statBakeNanos += System.nanoTime() - bakeStartNanos;
+                                                statBakes++;
+                                                if (rebaked != null) {
+                                                        // Keep the old VBO drawing until the dirty rebuild lands:
+                                                        // included[] still names this rail, so render() keeps
+                                                        // returning true and nothing flickers or doubles.
+                                                        entry.setValue(rebaked);
+                                                        for (final var cellEntry : rebaked.bucketsByCell.long2ObjectEntrySet()) {
+                                                                for (final Bucket bucket : cellEntry.getValue().keySet()) {
+                                                                        batchFor(cellEntry.getLongKey(), bucket).dirty = true;
+                                                                }
+                                                        }
+                                                } else {
+                                                        // Failed re-bake: back off for a full refresh interval.
+                                                        // Retrying every frame re-walked the whole rail and
+                                                        // allocated a fresh recorder set each frame.
+                                                        baked.lightDirty = false;
+                                                        baked.lastLightSampleNanos = now;
                                                 }
-                                        } else {
-                                                // Failed re-bake: back off for a full refresh interval.
-                                                // Retrying every frame re-walked the whole rail and
-                                                // allocated a fresh recorder set each frame.
-                                                baked.lightDirty = false;
-                                                baked.lastLightSampleNanos = now;
+                                        }
+                                } else if (now - baked.lastLightSampleNanos > LIGHT_REFRESH_NANOS
+                                        && rechecks < MAX_LIGHT_RECHECKS_PER_FRAME
+                                        && System.nanoTime() - recheckStartNanos < LIGHT_RECHECK_BUDGET_NANOS) {
+                                        rechecks++;
+                                        statLightRechecks++;
+                                        baked.lastLightSampleNanos = now;
+                                        if (lightsChanged(clientWorld, rail, baked)) {
+                                                baked.lightDirty = true;
                                         }
                                 }
-                        } else if (now - baked.lastLightSampleNanos > LIGHT_REFRESH_NANOS && rechecks < MAX_LIGHT_RECHECKS_PER_FRAME) {
-                                rechecks++;
-                                baked.lastLightSampleNanos = now;
-                                if (lightsChanged(clientWorld, rail, baked)) {
-                                        baked.lightDirty = true;
+                        }
+
+                        int rebuilds = 0;
+                        for (final Batch batch : BATCHES.values()) {
+                                if (!batch.dirty) {
+                                        continue;
                                 }
+                                if (rebuilds >= MAX_DIRTY_REBUILDS_PER_FRAME || System.nanoTime() >= workDeadlineNanos) {
+                                        break;
+                                }
+                                final long rebuildStartNanos = System.nanoTime();
+                                rebuild(batch);
+                                statBakeNanos += System.nanoTime() - rebuildStartNanos;
+                                statRebuilds++;
+                                rebuilds++;
                         }
-                }
 
-                int rebuilds = 0;
-                for (final Batch batch : BATCHES.values()) {
-                        if (!batch.dirty) {
-                                continue;
+                        // One draw per (region, bucket) that has visible rails this frame AND
+                        // whose exact recorded bounds intersect the camera frustum. Batches with
+                        // no visible rails keep their VBO for the next time the player looks
+                        // back, but cost nothing now; the frustum test fails open when no level
+                        // frustum is captured (shadow passes, hand rendering).
+                        for (final Batch batch : BATCHES.values()) {
+                                if (batch.visibleRailsThisFrame > 0 && batch.model != null) {
+                                        if (batch.aabb == null || BlockEntityRenderCulling.isVisible(clientWorld, batch.aabb)) {
+                                                MainRenderer.renderModel(batch.models, batch.transform, 15);
+                                                statDrawnBatches++;
+                                        } else {
+                                                statCulledBatches++;
+                                        }
+                                }
+                                batch.visibleRailsThisFrame = 0;
                         }
-                        if (rebuilds >= MAX_DIRTY_REBUILDS_PER_FRAME || System.nanoTime() >= workDeadlineNanos) {
-                                break;
-                        }
-                        rebuild(batch);
-                        rebuilds++;
+                } finally {
+                        profiler.pop();
                 }
+        }
 
-                // One draw per (region, bucket) that actually has visible rails this frame.
-                // Batches with no visible rails keep their VBO for the next time the player
-                // looks back, but cost nothing now.
-                for (final Batch batch : BATCHES.values()) {
-                        if (batch.visibleRailsThisFrame > 0 && batch.model != null) {
-                                MainRenderer.renderModel(batch.models, batch.transform, 15);
+        /**
+         * A chunk finished loading on the client: its light data just became valid, so
+         * every baked rail intersecting the chunk (expanded by the light propagation
+         * radius) re-samples and re-bakes within the budget. Called from the client
+         * chunk-load event.
+         */
+        public static void onChunkLoaded(int chunkX, int chunkZ) {
+                final double minX = chunkX * 16 - CHUNK_LIGHT_BLEED;
+                final double maxX = (chunkX + 1) * 16 + CHUNK_LIGHT_BLEED;
+                final double minZ = chunkZ * 16 - CHUNK_LIGHT_BLEED;
+                final double maxZ = (chunkZ + 1) * 16 + CHUNK_LIGHT_BLEED;
+                final long now = System.nanoTime();
+                BAKED.forEach((rail, baked) -> {
+                        if (rail.railMath.minX <= maxX && rail.railMath.maxX >= minX && rail.railMath.minZ <= maxZ && rail.railMath.maxZ >= minZ) {
+                                baked.lightDirty = true;
+                                baked.lastLightSampleNanos = now;
                         }
-                        batch.visibleRailsThisFrame = 0;
-                }
+                });
         }
 
         /**
@@ -258,39 +374,113 @@ public final class BakedRailRenderer implements IGui {
                 UNBAKEABLE.clear();
                 totalBakedVertices = 0;
                 cachedLevel = null;
+                cachedCellSize = 0;
                 capBackoffUntilFrame = 0;
+        }
+
+        public static int getBakedRailCount() {
+                return BAKED.size();
+        }
+
+        public static int getBatchCount() {
+                return BATCHES.size();
+        }
+
+        public static int getTotalBakedVertices() {
+                return totalBakedVertices;
+        }
+
+        public static int getStatDrawnBatches() {
+                return statDrawnBatches;
+        }
+
+        public static int getStatCulledBatches() {
+                return statCulledBatches;
+        }
+
+        public static int getStatDynamicFallbacks() {
+                return statDynamicFallbacks;
+        }
+
+        public static int getStatUnbakeableCount() {
+                return UNBAKEABLE.size();
+        }
+
+        public static int getStatLightRechecks() {
+                return statLightRechecks;
+        }
+
+        public static int getStatBakes() {
+                return statBakes;
+        }
+
+        public static int getStatRebuilds() {
+                return statRebuilds;
+        }
+
+        public static long getStatBakeNanos() {
+                return statBakeNanos;
+        }
+
+        public static int getEffectiveCellSize() {
+                return Config.getClient().getRailBakeCellSize();
+        }
+
+        public static long getEffectiveBakeBudgetNanos() {
+                return Config.getClient().getRailBakeBudgetNanos();
+        }
+
+        public static int getEffectiveMaxVertices() {
+                return Config.getClient().getRailBakeMaxVertices();
+        }
+
+        private static long effectiveBakeBudgetNanos() {
+                return Config.getClient().getRailBakeBudgetNanos();
         }
 
         private static void maintainEnvironment(ClientLevel clientWorld) {
                 final boolean defaultRail3D = Config.getClient().getDefaultRail3D();
-                if (clientWorld != cachedLevel || defaultRail3D != cachedDefaultRail3D) {
+                final int cellSize = Config.getClient().getRailBakeCellSize();
+                if (clientWorld != cachedLevel || defaultRail3D != cachedDefaultRail3D || cellSize != cachedCellSize) {
                         invalidate();
                         cachedLevel = clientWorld;
                         cachedDefaultRail3D = defaultRail3D;
+                        cachedCellSize = cellSize;
                 }
                 if (bakeDeadlineNanos == 0) {
-                        bakeDeadlineNanos = System.nanoTime() + BAKE_BUDGET_NANOS;
+                        bakeDeadlineNanos = System.nanoTime() + effectiveBakeBudgetNanos();
                 }
         }
 
         @Nullable
         private static BakedRail bake(ClientLevel clientWorld, Rail rail, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int replacedVertexCount) {
-                final long cell = cellFor(rail);
-                final Vec3 anchor = anchorFor(cell);
-                final Object2ObjectOpenHashMap<Bucket, Recorder> recorders = new Object2ObjectOpenHashMap<>();
+                final var profiler = Minecraft.getInstance().getProfiler();
+                profiler.push("mtr.railBake");
+                try {
+                        return bakeInner(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, replacedVertexCount);
+                } finally {
+                        profiler.pop();
+                }
+        }
+
+        @Nullable
+        private static BakedRail bakeInner(ClientLevel clientWorld, Rail rail, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int replacedVertexCount) {
+                final Long2ObjectOpenHashMap<CellBaker> cellBakers = new Long2ObjectOpenHashMap<>();
                 final IntArrayList lights = new IntArrayList();
                 lastBakeModelsReady = true;
                 lastBakeOverCap = false;
-                lastBakeAppendable = walk(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, lights, new Baker(recorders, anchor));
+                lastBakeAppendable = walk(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, lights, new Baker(cellBakers));
                 if (!lastBakeAppendable) {
                         return null;
                 }
 
                 int vertexCount = 0;
-                for (final Recorder recorder : recorders.values()) {
-                        vertexCount += recorder.vertices;
+                for (final var cellEntry : cellBakers.long2ObjectEntrySet()) {
+                        for (final Recorder recorder : cellEntry.getValue().recorders.values()) {
+                                vertexCount += recorder.vertices;
+                        }
                 }
-                if (totalBakedVertices - replacedVertexCount + vertexCount > MAX_BAKED_VERTICES) {
+                if (totalBakedVertices - replacedVertexCount + vertexCount > Config.getClient().getRailBakeMaxVertices()) {
                         // Over the cap: no VBO was created, so there is nothing to close. Back
                         // off instead of re-walking and re-recording this rail on every frame.
                         lastBakeOverCap = true;
@@ -298,9 +488,15 @@ public final class BakedRailRenderer implements IGui {
                 }
                 totalBakedVertices += vertexCount - replacedVertexCount;
 
-                final BakedRail baked = new BakedRail(recorders, lights, cell, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, vertexCount);
-                for (final Bucket bucket : recorders.keySet()) {
-                        batchFor(cell, bucket).dirty = true;
+                final Long2ObjectOpenHashMap<Object2ObjectOpenHashMap<Bucket, Recorder>> bucketsByCell = new Long2ObjectOpenHashMap<>();
+                for (final var cellEntry : cellBakers.long2ObjectEntrySet()) {
+                        bucketsByCell.put(cellEntry.getLongKey(), cellEntry.getValue().recorders);
+                }
+                final BakedRail baked = new BakedRail(bucketsByCell, lights, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, vertexCount);
+                for (final var cellEntry : bucketsByCell.long2ObjectEntrySet()) {
+                        for (final Bucket bucket : cellEntry.getValue().keySet()) {
+                                batchFor(cellEntry.getLongKey(), bucket).dirty = true;
+                        }
                 }
                 return baked;
         }
@@ -313,10 +509,12 @@ public final class BakedRailRenderer implements IGui {
 
         private static void removeBaked(Rail rail, BakedRail baked) {
                 totalBakedVertices -= baked.vertexCount;
-                for (final Bucket bucket : baked.buckets.keySet()) {
-                        final Batch batch = batchFor(baked.cell, bucket);
-                        batch.dirty = true;
-                        batch.included.remove(rail);
+                for (final var cellEntry : baked.bucketsByCell.long2ObjectEntrySet()) {
+                        for (final Bucket bucket : cellEntry.getValue().keySet()) {
+                                final Batch batch = batchFor(cellEntry.getLongKey(), bucket);
+                                batch.dirty = true;
+                                batch.included.remove(rail);
+                        }
                 }
         }
 
@@ -331,24 +529,39 @@ public final class BakedRailRenderer implements IGui {
         }
 
         /**
-         * Rebuilds one region bucket: concatenate every rail's recorded vertices into a
-         * single static VBO, then atomically publish it and close the previous buffer.
+         * Rebuilds one region bucket: concatenate every rail's recorded vertices for this
+         * region into a single static VBO, then atomically publish it and close the
+         * previous buffer. The batch's culling box is the exact union of the recorded
+         * vertex bounds plus the region anchor.
          */
         private static void rebuild(Batch batch) {
                 final Bucket bucket = batch.key.bucket();
                 final ObjectArrayList<Recorder> recorders = new ObjectArrayList<>();
                 final ReferenceOpenHashSet<Rail> included = new ReferenceOpenHashSet<>();
                 int vertexCount = 0;
+                double minX = Double.MAX_VALUE;
+                double minY = Double.MAX_VALUE;
+                double minZ = Double.MAX_VALUE;
+                double maxX = -Double.MAX_VALUE;
+                double maxY = -Double.MAX_VALUE;
+                double maxZ = -Double.MAX_VALUE;
                 for (final var entry : BAKED.reference2ObjectEntrySet()) {
                         final BakedRail baked = entry.getValue();
-                        if (baked.cell != batch.key.cell()) {
+                        final Object2ObjectOpenHashMap<Bucket, Recorder> buckets = baked.bucketsByCell.get(batch.key.cell());
+                        if (buckets == null) {
                                 continue;
                         }
-                        final Recorder recorder = baked.buckets.get(bucket);
+                        final Recorder recorder = buckets.get(bucket);
                         if (recorder != null && recorder.vertices > 0) {
                                 recorders.add(recorder);
                                 included.add(entry.getKey());
                                 vertexCount += recorder.vertices;
+                                minX = Math.min(minX, batch.transform.getX() + recorder.minX);
+                                minY = Math.min(minY, recorder.minY);
+                                minZ = Math.min(minZ, batch.transform.getZ() + recorder.minZ);
+                                maxX = Math.max(maxX, batch.transform.getX() + recorder.maxX);
+                                maxY = Math.max(maxY, recorder.maxY);
+                                maxZ = Math.max(maxZ, batch.transform.getZ() + recorder.maxZ);
                         }
                 }
 
@@ -356,6 +569,7 @@ public final class BakedRailRenderer implements IGui {
                 if (vertexCount == 0) {
                         batch.model = null;
                         batch.models.clear();
+                        batch.aabb = null;
                 } else {
                         final ObjectArrayList<Recorder> sources = recorders;
                         final Consumer<VertexConsumer> emitter = target -> {
@@ -372,6 +586,7 @@ public final class BakedRailRenderer implements IGui {
                         list.add(model);
                         models.put(bucket.stage(), list);
                         batch.models = models;
+                        batch.aabb = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
                 }
                 batch.included = included;
                 batch.vertexCount = vertexCount;
@@ -471,14 +686,24 @@ public final class BakedRailRenderer implements IGui {
                 ), interval, offsetRadius1, offsetRadius2);
         }
 
-        private static long cellFor(Rail rail) {
-                final int cellX = Math.floorDiv((int) Math.floor(rail.railMath.minX), CELL_SIZE);
-                final int cellZ = Math.floorDiv((int) Math.floor(rail.railMath.minZ), CELL_SIZE);
+        /**
+         * The region containing the given world position. Region indices are kept exact by
+         * floor-dividing before narrowing, so negative coordinates land in the region to
+         * their lower side exactly like positive ones.
+         */
+        private static long cellFor(double x, double z) {
+                final int cellX = Math.floorDiv((int) Math.floor(x), effectiveCellSize());
+                final int cellZ = Math.floorDiv((int) Math.floor(z), effectiveCellSize());
                 return ((long) cellX << 32) ^ (cellZ & 0xFFFFFFFFL);
         }
 
+        private static int effectiveCellSize() {
+                return Config.getClient().getRailBakeCellSize();
+        }
+
         private static Vec3 anchorFor(long cell) {
-                return new Vec3((double) (int) (cell >> 32) * CELL_SIZE, 0, (double) (int) (cell & 0xFFFFFFFFL) * CELL_SIZE);
+                final int cellSize = effectiveCellSize();
+                return new Vec3((double) (int) (cell >> 32) * cellSize, 0, (double) (int) (cell & 0xFFFFFFFFL) * cellSize);
         }
 
         private record Bucket(ResourceLocation texture, RenderStage stage, VertexFormat.Mode mode) {
@@ -490,22 +715,24 @@ public final class BakedRailRenderer implements IGui {
                 }
         }
 
-        /** One shared static VBO for every rail of one region that uses this bucket. */
+        /** One shared static VBO for every rail geometry of one region that uses this bucket. */
         private static final class Batch {
                 private final BatchKey key;
+                /** Only a translation: vertices were recorded relative to this anchor, so the drain's camera-relative transform stays small and precise. */
                 private final StoredMatrixTransformations transform;
                 private Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models = new Object2ObjectOpenHashMap<>();
                 private ReferenceOpenHashSet<Rail> included = new ReferenceOpenHashSet<>();
                 @Nullable
                 private NewOptimizedModel model;
+                /** Exact world-space bounds of the recorded vertices; {@code null} when the batch is empty. */
+                @Nullable
+                private AABB aabb;
                 private int vertexCount;
                 private boolean dirty = true;
                 private int visibleRailsThisFrame;
 
                 private Batch(BatchKey key, Vec3 anchor) {
                         this.key = key;
-                        // Only a translation: vertices were recorded relative to this anchor,
-                        // so the drain's camera-relative transform stays small and precise.
                         this.transform = new StoredMatrixTransformations(anchor.x, anchor.y, anchor.z);
                 }
 
@@ -520,16 +747,16 @@ public final class BakedRailRenderer implements IGui {
         }
 
         /**
-         * Writes the walked geometry into one {@link Recorder} per bucket, in coordinates
-         * relative to the region anchor.
+         * Writes the walked geometry into one {@link Recorder} per (region, bucket), in
+         * coordinates relative to the region's anchor. A segment or model instance is
+         * assigned to the region containing its centre, so a rail longer than the region
+         * size is split at region boundaries.
          */
         private static final class Baker {
-                private final Object2ObjectOpenHashMap<Bucket, Recorder> recorders;
-                private final Vec3 anchor;
+                private final Long2ObjectOpenHashMap<CellBaker> cells;
 
-                private Baker(Object2ObjectOpenHashMap<Bucket, Recorder> recorders, Vec3 anchor) {
-                        this.recorders = recorders;
-                        this.anchor = anchor;
+                private Baker(Long2ObjectOpenHashMap<CellBaker> cells) {
+                        this.cells = cells;
                 }
 
                 /**
@@ -557,13 +784,14 @@ public final class BakedRailRenderer implements IGui {
                         if (models == null) {
                                 return;
                         }
-                        storedMatrixTransformations.transform(BAKE_POSE_STACK, anchor);
+                        final CellBaker cell = cell(storedMatrixTransformations.getX(), storedMatrixTransformations.getZ());
+                        storedMatrixTransformations.transform(BAKE_POSE_STACK, cell.anchor);
                         try {
                                 for (final var entry : models.object2ObjectEntrySet()) {
                                         final RenderStage stage = entry.getKey();
                                         final int packedLight = stage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(light);
                                         for (final NewOptimizedModel model : entry.getValue()) {
-                                                model.appendCaptured(recorder(new Bucket(model.texture, stage, model.getDrawMode())), BAKE_POSE_STACK.last(), packedLight);
+                                                model.appendCaptured(cell.recorder(new Bucket(model.texture, stage, model.getDrawMode())), BAKE_POSE_STACK.last(), packedLight);
                                         }
                                 }
                         } finally {
@@ -572,9 +800,29 @@ public final class BakedRailRenderer implements IGui {
                 }
 
                 private void quads(ResourceLocation texture, int color, int light, double x1, double y1, double z1, double x2, double y2, double z2, double x3, double y3, double z3, double x4, double y4, double z4, float u1, float v1, float u2, float v2) {
-                        final Recorder recorder = recorder(new Bucket(texture, RenderStage.EXTERIOR, VertexFormat.Mode.QUADS));
-                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, anchor, u1, v1, u2, v2, Direction.UP, color, light);
-                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x3, y3, z3, x2, y2, z2, x1, y1, z1, x4, y4, z4, anchor, u1, v1, u2, v2, Direction.UP, color, light);
+                        final CellBaker cell = cell((x1 + x3) / 2, (z1 + z3) / 2);
+                        final Recorder recorder = cell.recorder(new Bucket(texture, RenderStage.EXTERIOR, VertexFormat.Mode.QUADS));
+                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, cell.anchor, u1, v1, u2, v2, Direction.UP, color, light);
+                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x3, y3, z3, x2, y2, z2, x1, y1, z1, x4, y4, z4, cell.anchor, u1, v1, u2, v2, Direction.UP, color, light);
+                }
+
+                private CellBaker cell(double x, double z) {
+                        final long cellKey = cellFor(x, z);
+                        CellBaker cell = cells.get(cellKey);
+                        if (cell == null) {
+                                cell = new CellBaker(anchorFor(cellKey));
+                                cells.put(cellKey, cell);
+                        }
+                        return cell;
+                }
+        }
+
+        private static final class CellBaker {
+                private final Vec3 anchor;
+                private final Object2ObjectOpenHashMap<Bucket, Recorder> recorders = new Object2ObjectOpenHashMap<>();
+
+                private CellBaker(Vec3 anchor) {
+                        this.anchor = anchor;
                 }
 
                 private Recorder recorder(Bucket bucket) {
@@ -592,6 +840,7 @@ public final class BakedRailRenderer implements IGui {
          * the MTR model buffers use (position, colour, UV, overlay, lightmap, normal).
          * The recording is kept for the lifetime of the rail: a region batch is rebuilt by
          * replaying these arrays, so no re-walk, trigonometry or light lookup is needed.
+         * The exact bounds of the recorded positions feed the batch's culling box.
          */
         private static final class Recorder implements VertexConsumer {
                 private final FloatArrayList positions = new FloatArrayList();
@@ -601,6 +850,12 @@ public final class BakedRailRenderer implements IGui {
                 private final IntArrayList lights = new IntArrayList();
                 private final FloatArrayList normals = new FloatArrayList();
                 private int vertices;
+                private double minX = Double.MAX_VALUE;
+                private double minY = Double.MAX_VALUE;
+                private double minZ = Double.MAX_VALUE;
+                private double maxX = -Double.MAX_VALUE;
+                private double maxY = -Double.MAX_VALUE;
+                private double maxZ = -Double.MAX_VALUE;
                 private int currentColor = ARGB_WHITE;
                 private float currentU;
                 private float currentV;
@@ -630,6 +885,12 @@ public final class BakedRailRenderer implements IGui {
                         normals.add(currentNormalY);
                         normals.add(currentNormalZ);
                         vertices++;
+                        minX = Math.min(minX, x);
+                        minY = Math.min(minY, y);
+                        minZ = Math.min(minZ, z);
+                        maxX = Math.max(maxX, x);
+                        maxY = Math.max(maxY, y);
+                        maxZ = Math.max(maxZ, z);
                         return this;
                 }
 
@@ -692,9 +953,12 @@ public final class BakedRailRenderer implements IGui {
         }
 
         private static final class BakedRail {
-                private final Object2ObjectOpenHashMap<Bucket, Recorder> buckets;
+                /**
+                 * The recorded geometry of this rail, per region and per bucket: a rail longer
+                 * than the region size contributes to every region it passes through.
+                 */
+                private final Long2ObjectOpenHashMap<Object2ObjectOpenHashMap<Bucket, Recorder>> bucketsByCell;
                 private final IntArrayList lights;
-                private final long cell;
                 private final float yOffset;
                 private final float railWidth;
                 private final ResourceLocation defaultTexture;
@@ -707,10 +971,9 @@ public final class BakedRailRenderer implements IGui {
                 private long lastLightSampleNanos;
                 private boolean lightDirty;
 
-                private BakedRail(Object2ObjectOpenHashMap<Bucket, Recorder> buckets, IntArrayList lights, long cell, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int vertexCount) {
-                        this.buckets = buckets;
+                private BakedRail(Long2ObjectOpenHashMap<Object2ObjectOpenHashMap<Bucket, Recorder>> bucketsByCell, IntArrayList lights, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int vertexCount) {
+                        this.bucketsByCell = bucketsByCell;
                         this.lights = lights;
-                        this.cell = cell;
                         this.yOffset = yOffset;
                         this.railWidth = railWidth;
                         this.defaultTexture = defaultTexture;

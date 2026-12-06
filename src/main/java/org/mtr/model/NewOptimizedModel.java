@@ -242,6 +242,42 @@ public final class NewOptimizedModel {
                 if (capturedVertices != null) {
                         CAPTURED_CONSUMER.target = target;
                         CAPTURED_CONSUMER.pose = pose;
+                        CAPTURED_CONSUMER.translationOnly = false;
+                        CAPTURED_CONSUMER.light = light;
+                        CAPTURED_CONSUMER.preserveLight = bakedLight;
+                        try {
+                                capturedVertices.accept(CAPTURED_CONSUMER);
+                        } finally {
+                                // The consumer is shared across every model in the drain; never
+                                // leak a baked-light flag into the next (per-instance) replay.
+                                CAPTURED_CONSUMER.preserveLight = false;
+                        }
+                }
+        }
+
+        /**
+         * Pure-translation variant of {@link #appendCaptured}: identical vertex output, but
+         * the pose matrix and normal transform are folded into three additions per vertex.
+         * Shared rail-region batches are drawn with exactly such a pose (their geometry is
+         * already rotated at bake time and the per-frame transform only translates to the
+         * region anchor), and under Radiance every visible batch replays its full stream
+         * each frame — skipping the per-vertex matrix math keeps that replay proportionate
+         * to the region size instead of paying a 4x4 transform and a normal-matrix pass per
+         * vertex.
+         *
+         * @param target  the downstream consumer (the capture builder)
+         * @param offsetX camera-relative translation applied to every recorded position
+         * @param offsetY see {@code offsetX}
+         * @param offsetZ see {@code offsetX}
+         * @param light   packed lightmap written to every vertex
+         */
+        public void appendCapturedTranslated(VertexConsumer target, float offsetX, float offsetY, float offsetZ, int light) {
+                if (capturedVertices != null) {
+                        CAPTURED_CONSUMER.target = target;
+                        CAPTURED_CONSUMER.translationOnly = true;
+                        CAPTURED_CONSUMER.offsetX = offsetX;
+                        CAPTURED_CONSUMER.offsetY = offsetY;
+                        CAPTURED_CONSUMER.offsetZ = offsetZ;
                         CAPTURED_CONSUMER.light = light;
                         CAPTURED_CONSUMER.preserveLight = bakedLight;
                         try {
@@ -498,12 +534,25 @@ public final class NewOptimizedModel {
                 private VertexConsumer target;
                 private PoseStack.Pose pose;
                 private int light;
+                /**
+                 * When set, positions are offset by (offsetX/Y/Z) and normals pass through —
+                 * see {@link #appendCapturedTranslated}.
+                 */
+                private boolean translationOnly;
+                private float offsetX;
+                private float offsetY;
+                private float offsetZ;
+                /** When set, the recorded lightmap passes through instead of the per-instance light (see {@link #appendCaptured}). */
                 private boolean preserveLight;
                 private final Vector3f normal = new Vector3f();
 
                 @Override
                 public VertexConsumer addVertex(float x, float y, float z) {
-                        target.addVertex(pose.pose(), x, y, z);
+                        if (translationOnly) {
+                                target.addVertex(x + offsetX, y + offsetY, z + offsetZ);
+                        } else {
+                                target.addVertex(pose.pose(), x, y, z);
+                        }
                         return this;
                 }
 
@@ -540,6 +589,10 @@ public final class NewOptimizedModel {
 
                 @Override
                 public VertexConsumer setNormal(float x, float y, float z) {
+                        if (translationOnly) {
+                                target.setNormal(x, y, z);
+                                return this;
+                        }
                         pose.normal().transform(x, y, z, normal);
                         if (normal.lengthSquared() > 0) {
                                 normal.normalize();
