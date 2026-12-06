@@ -259,7 +259,7 @@ public class MainRenderer {
                 // profiler tree gets one "mtr" section per frame with the domain renderers and
                 // the draw drains as children, so a sampling profiler attributes time to
                 // "vehicle simulation" vs "model drain" vs "rail baking" instead of one blob.
-                try (final ProfilerSection ignored = ProfilerSection.push("mtr")) {
+                try (final ProfilerSection mtrSection = ProfilerSection.push("mtr")) {
 
                 // Idempotent, auto-detected: brings up the native Vulkan pipeline when
                 // VulkanMod is driving the frame; a no-op on the GL path. Also
@@ -356,26 +356,26 @@ public class MainRenderer {
                 // for the whole client, so a failure in one renderer (vehicles, lifts, rails,
                 // passengers, models) is logged once and the frame continues without it. The
                 // scheduled draws drained below keep their own per-draw guard.
-                try (final ProfilerSection ignored = ProfilerSection.push("mtr.vehicles")) {
+                try (final ProfilerSection ignored1 = ProfilerSection.push("mtr.vehicles")) {
                         runGuarded("vehicles", () -> RenderVehicles.render(millisElapsed, cameraShakeOffset));
                 }
-                try (final ProfilerSection ignored = ProfilerSection.push("mtr.lifts")) {
+                try (final ProfilerSection ignored2 = ProfilerSection.push("mtr.lifts")) {
                         runGuarded("lifts", () -> RenderLifts.render(millisElapsed, cameraShakeOffset));
                 }
-                try (final ProfilerSection ignored = ProfilerSection.push("mtr.rails")) {
+                try (final ProfilerSection ignored3 = ProfilerSection.push("mtr.rails")) {
                         runGuarded("rails", () -> RenderRails.render(matrixStack, vertexConsumerProvider, offset));
                 }
-                try (final ProfilerSection ignored = ProfilerSection.push("mtr.passengers")) {
+                try (final ProfilerSection ignored4 = ProfilerSection.push("mtr.passengers")) {
                         runGuarded("passengers", RenderPassengers::render);
                 }
-                try (final ProfilerSection ignored = ProfilerSection.push("mtr.modelsOpaque")) {
+                try (final ProfilerSection ignored5 = ProfilerSection.push("mtr.modelsOpaque")) {
                         try {
                                 runGuarded("models-opaque", () -> renderModel(matrixStack, MODEL_RENDERS, offset));
                         } finally {
                                 MODEL_RENDERS.clear();
                         }
                 }
-                try (final ProfilerSection ignored = ProfilerSection.push("mtr.modelsTranslucent")) {
+                try (final ProfilerSection ignored6 = ProfilerSection.push("mtr.modelsTranslucent")) {
                         try {
                                 runGuarded("models-translucent", () -> renderModel(matrixStack, MODEL_RENDERS_TRANSLUCENT, offset));
                         } finally {
