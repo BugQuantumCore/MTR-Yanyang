@@ -468,6 +468,10 @@ public final class BakedRailRenderer implements IGui {
                 int vertexCount = 0;
                 for (final var cellEntry : cellBakers.long2ObjectEntrySet()) {
                         for (final Recorder recorder : cellEntry.getValue().recorders.values()) {
+                                // Close the last vertex of every stream so the count and the
+                                // cap accounting include it (replay also commits, but the
+                                // count is read here first).
+                                recorder.finish();
                                 vertexCount += recorder.vertices;
                         }
                 }
@@ -855,6 +859,10 @@ public final class BakedRailRenderer implements IGui {
                 private float currentNormalX;
                 private float currentNormalY = 1;
                 private float currentNormalZ;
+                private float currentX;
+                private float currentY;
+                private float currentZ;
+                private boolean vertexStarted;
 
                 @Override
                 public VertexConsumer addVertex(Matrix4f pose, float x, float y, float z) {
@@ -864,9 +872,32 @@ public final class BakedRailRenderer implements IGui {
 
                 @Override
                 public VertexConsumer addVertex(float x, float y, float z) {
-                        positions.add(x);
-                        positions.add(y);
-                        positions.add(z);
+                        // The VertexConsumer contract is "start a vertex, then set its
+                        // attributes". Writing the attribute snapshot here captured the
+                        // PREVIOUS vertex's colour/UV/light (and dropped the last vertex
+                        // entirely), which shifted every recorded vertex by one: bake
+                        // geometry then sampled the atlas from its neighbour — the
+                        // sheared rail textures / white stretched faces. Commit the
+                        // finished vertex first, then start the new one.
+                        commit();
+                        currentX = x;
+                        currentY = y;
+                        currentZ = z;
+                        vertexStarted = true;
+                        return this;
+                }
+
+                /**
+                 * Finishes the vertex whose {@code addVertex} has been seen, writing its
+                 * position plus the attributes set since. Idempotent.
+                 */
+                private void commit() {
+                        if (!vertexStarted) {
+                                return;
+                        }
+                        positions.add(currentX);
+                        positions.add(currentY);
+                        positions.add(currentZ);
                         colors.add(currentColor);
                         uvs.add(currentU);
                         uvs.add(currentV);
@@ -876,13 +907,18 @@ public final class BakedRailRenderer implements IGui {
                         normals.add(currentNormalY);
                         normals.add(currentNormalZ);
                         vertices++;
-                        minX = Math.min(minX, x);
-                        minY = Math.min(minY, y);
-                        minZ = Math.min(minZ, z);
-                        maxX = Math.max(maxX, x);
-                        maxY = Math.max(maxY, y);
-                        maxZ = Math.max(maxZ, z);
-                        return this;
+                        minX = Math.min(minX, currentX);
+                        minY = Math.min(minY, currentY);
+                        minZ = Math.min(minZ, currentZ);
+                        maxX = Math.max(maxX, currentX);
+                        maxY = Math.max(maxY, currentY);
+                        maxZ = Math.max(maxZ, currentZ);
+                        vertexStarted = false;
+                }
+
+                /** Commits the final vertex so {@link #vertices} and the arrays are complete. */
+                private void finish() {
+                        commit();
                 }
 
                 @Override
@@ -932,6 +968,9 @@ public final class BakedRailRenderer implements IGui {
                 }
 
                 private void replay(VertexConsumer target) {
+                        // Ensure the trailing vertex (started but never closed by a following
+                        // addVertex) is part of the stream before it is replayed.
+                        commit();
                         for (int i = 0, p = 0, t = 0; i < vertices; i++, p += 3, t += 2) {
                                 target.addVertex(positions.getFloat(p), positions.getFloat(p + 1), positions.getFloat(p + 2))
                                                 .setColor(colors.getInt(i))

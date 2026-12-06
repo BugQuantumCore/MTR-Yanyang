@@ -36,7 +36,14 @@ public class RenderPSDAPGDoor<T extends BlockPSDAPGDoorBase.BlockEntityBase> ext
         private static final ModelPart MODEL_APG_BOTTOM = createModelPart(modelPartData -> {
                 createModelPartData(modelPartData, 0, 0, -8, -16, -7, 16, 16, 1, 0, 0, 0, 0, 0, 0, 0);
                 createModelPartData(modelPartData, 0, 17, -8, -6, -8, 16, 6, 1, 0, 0, 0, 0, 0, 0, 0);
-                createModelPartData(modelPartData, 0, 0, -8, -2, 0, 16, 2, 1, 0, 0, -6, 0, -0.7854F, 0, 0);
+                // The former third cube was a 45-degree bottom skirt UV-mapped at (0, 0).
+                // In both apg_door_bottom_{left,right}.png the whole (0,0)..(17,3) logical
+                // region — the door/glass area — is alpha 0, so that skirt rendered as a
+                // see-through grey wedge sticking out of the door (the reported "small
+                // sloped panel with wrong texture"). The texture has no opaque 16x2 band
+                // to map it to (its bottom strip is only ~0.75 logical units tall), and a
+                // transparent skirt has no visual purpose, so it is removed rather than
+                // remapped out of bounds.
         }, 34, 27);
         private static final ModelPart MODEL_APG_LIGHT = createModelPart(modelPartData -> {
                 createModelPartData(modelPartData, 0, 4, -0.5F, -9, -7, 1, 1, 3, 0.05F, 0, 0, 0, 0, 0, 0);
