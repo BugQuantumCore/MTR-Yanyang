@@ -115,7 +115,7 @@ public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 	}
 
 	/**
-	 * Maps each part name to the corresponding part and collects all floors, doors, and doorways for processing later.
+	 * Maps each part name to the corresponding part and collects all floors, doors, doorways and weather covers for processing later.
 	 * Writes to the collective vehicle model parts (one with doors, one without doors).
 	 * If this part is a door, create an optimized model to be rendered later.
 	 */
@@ -128,6 +128,7 @@ public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 		Object2ObjectOpenHashMap<PartCondition, ObjectArrayList<ModelDisplayPart>> displays,
 		ObjectArrayList<AABB> floors,
 		ObjectArrayList<AABB> doorways,
+		ObjectArrayList<AABB> weatherCoverBoxes,
 		double modelYOffset
 	) {
 		final ObjectArrayList<NewOptimizedModelGroup> newOptimizedModelGroups = new ObjectArrayList<>();
@@ -171,6 +172,10 @@ public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 				case DOORWAY:
 					iteratePositions(positions, positionsFlipped, (x, y, z, flipped) -> boxes.forEach(box -> doorways.add(addBox(box, x, y + modelYOffset, z, flipped))));
 					break;
+				case WEATHER_COVER:
+					// A roof-like box: positions under it get no rain or snow (VehicleWeatherCover).
+					iteratePositions(positions, positionsFlipped, (x, y, z, flipped) -> boxes.forEach(box -> weatherCoverBoxes.add(addBox(box, x, y + modelYOffset, z, flipped))));
+					break;
 				case DISPLAY:
 					iteratePositions(positions, positionsFlipped, (x, y, z, flipped) -> rawModelDisplayPartsList.forEach(rawModelDisplayPart -> displays
 						.computeIfAbsent(condition, key -> new ObjectArrayList<>())
@@ -179,6 +184,49 @@ public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 					break;
 			}
 		}));
+	}
+
+	/**
+	 * Extends the car-space bounds with the geometry of this part's model groups at every
+	 * placement of its position definitions. The mapping is exactly the one {@link #addBox}
+	 * gives the floors and doorways of the same placement: the Blockbench element box is the
+	 * negated model-space corner, which in stored-vertex terms is
+	 * {@code (-vertexX, vertexY, -vertexZ)}, and {@code addBox} applied to it yields
+	 * {@code X = multiplier * -vertexX + positionX},
+	 * {@code Y = vertexY + positionY + modelYOffset},
+	 * {@code Z = multiplier * vertexZ + positionZ}. The result therefore sits in the frame the
+	 * riding floors, the doorways and the gangway positions use, which is what the collision
+	 * hull built from it must line up with.
+	 *
+	 * @param bounds out-parameter: {@code {minX, minY, minZ, maxX, maxY, maxZ}} in car space
+	 */
+	public void extendCarBounds(ConcurrentHashMap<String, NewOptimizedModelGroup> nameToNewOptimizedModelGroup, PositionDefinitions positionDefinitionsObject, double modelYOffset, double[] bounds) {
+		names.forEach(name -> {
+			final NewOptimizedModelGroup newOptimizedModelGroup = nameToNewOptimizedModelGroup.get(name);
+			if (newOptimizedModelGroup == null) {
+				return;
+			}
+
+			final double[] partBounds = new double[6];
+			if (!newOptimizedModelGroup.vertexBounds(partBounds)) {
+				return;
+			}
+
+			positionDefinitions.forEach(positionDefinitionName -> positionDefinitionsObject.getPositionDefinition(positionDefinitionName, (positions, positionsFlipped) -> iteratePositions(positions, positionsFlipped, (positionX, positionY, positionZ, flipped) -> {
+				final double multiplier = flipped ? -1 : 1;
+				// Same as addBox: X = multiplier * -vertexX + positionX, Y = vertexY + positionY + modelYOffset, Z = multiplier * vertexZ + positionZ.
+				final double x1 = -multiplier * partBounds[3] + positionX;
+				final double x2 = -multiplier * partBounds[0] + positionX;
+				final double z1 = multiplier * partBounds[2] + positionZ;
+				final double z2 = multiplier * partBounds[5] + positionZ;
+				bounds[0] = Math.min(bounds[0], Math.min(x1, x2));
+				bounds[1] = Math.min(bounds[1], partBounds[1] + positionY + modelYOffset);
+				bounds[2] = Math.min(bounds[2], Math.min(z1, z2));
+				bounds[3] = Math.max(bounds[3], Math.max(x1, x2));
+				bounds[4] = Math.max(bounds[4], partBounds[4] + positionY + modelYOffset);
+				bounds[5] = Math.max(bounds[5], Math.max(z1, z2));
+			})));
+		});
 	}
 
 	public void renderDisplay(StoredMatrixTransformations storedMatrixTransformations, ModelDisplayPart modelDisplayPart, VehicleExtension vehicle, int carNumber, int[] scrollingDisplayIndexTracker, boolean fromResourcePackCreator) {

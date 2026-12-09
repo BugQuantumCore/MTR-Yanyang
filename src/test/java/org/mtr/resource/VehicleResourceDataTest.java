@@ -18,7 +18,7 @@ final class VehicleResourceDataTest {
 		final ObjectArrayList<AABB> doorways = new ObjectArrayList<>();
 		VehicleResource.addFallbackBounds(floors, doorways, 2, 10, 0.5);
 		final VehicleResourceCache cache = new VehicleResourceCache(new ObjectArrayList<>(), new ObjectArrayList<>(), new ObjectArrayList<>(),
-			new ObjectImmutableList<>(floors), new ObjectImmutableList<>(doorways));
+			new ObjectImmutableList<>(floors), new ObjectImmutableList<>(doorways), new ObjectImmutableList<>(new ObjectArrayList<>()));
 
 		assertEquals(1, cache.floors.size());
 		assertEquals(20, cache.doorways.size());

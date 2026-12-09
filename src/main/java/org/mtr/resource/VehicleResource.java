@@ -358,6 +358,7 @@ public final class VehicleResource extends VehicleResourceSchema {
 		final ObjectArrayList<BuiltVehicleModelHolder> builtModels = new ObjectArrayList<>();
 		final ObjectArrayList<AABB> floors = new ObjectArrayList<>();
 		final ObjectArrayList<AABB> doorways = new ObjectArrayList<>();
+		final ObjectArrayList<AABB> weatherCoverBoxes = new ObjectArrayList<>();
 		for (final VehicleModel vehicleModel : allModelsList) {
 			final BuiltVehicleModelHolder builtVehicleModelHolder = vehicleModel.builtVehicleModelHolderSupplier.get();
 			if (builtVehicleModelHolder == null) {
@@ -366,6 +367,7 @@ public final class VehicleResource extends VehicleResourceSchema {
 				builtModels.add(builtVehicleModelHolder);
 				floors.addAll(builtVehicleModelHolder.floors);
 				doorways.addAll(builtVehicleModelHolder.doorways);
+				weatherCoverBoxes.addAll(builtVehicleModelHolder.weatherCoverBoxes);
 			}
 		}
 
@@ -400,7 +402,60 @@ public final class VehicleResource extends VehicleResourceSchema {
 		// every retry. Include the fallback doorways in the final mapping too.
 		builtModels.forEach(builtVehicleModelHolder -> builtVehicleModelHolder.mapDoors(doorways));
 
-		return new VehicleResourceCache(builtModels, builtBogie1Models, builtBogie2Models, new ObjectImmutableList<>(floors), new ObjectImmutableList<>(doorways));
+		return new VehicleResourceCache(builtModels, builtBogie1Models, builtBogie2Models, new ObjectImmutableList<>(floors), new ObjectImmutableList<>(doorways), new ObjectImmutableList<>(weatherCoverBoxes), clampBodyBounds(builtModels, floors));
+	}
+
+	/**
+	 * Allowance around the declared vehicle envelope ({@code width}, {@code length} plus
+	 * the coupling padding) within which the car body geometry may extend before the
+	 * collision hull is clamped to the envelope.
+	 */
+	private static final double BODY_ENVELOPE_ALLOWANCE = 2;
+
+	/**
+	 * Union of the body geometry of every model of the car, clamped to the vehicle's declared
+	 * envelope: a stray helper element a pack left far outside the body must not inflate the
+	 * collision hull into an invisible wall. Floors bound the envelope vertically — a model
+	 * whose whole geometry is far from its own floors is a broken pack, not a car.
+	 *
+	 * @return the car-space bounds, or {@code null} when no model has geometry or the
+	 *         clamped box would be empty
+	 */
+	@Nullable
+	private AABB clampBodyBounds(ObjectArrayList<BuiltVehicleModelHolder> builtModels, ObjectArrayList<AABB> floors) {
+		AABB bodyBounds = null;
+		for (final BuiltVehicleModelHolder builtVehicleModelHolder : builtModels) {
+			final AABB modelBounds = builtVehicleModelHolder.bodyBounds;
+			if (modelBounds != null) {
+				bodyBounds = bodyBounds == null ? modelBounds : new AABB(
+					Math.min(bodyBounds.minX, modelBounds.minX), Math.min(bodyBounds.minY, modelBounds.minY), Math.min(bodyBounds.minZ, modelBounds.minZ),
+					Math.max(bodyBounds.maxX, modelBounds.maxX), Math.max(bodyBounds.maxY, modelBounds.maxY), Math.max(bodyBounds.maxZ, modelBounds.maxZ)
+				);
+			}
+		}
+		if (bodyBounds == null || floors.isEmpty()) {
+			return bodyBounds;
+		}
+
+		double floorMinY = Double.POSITIVE_INFINITY;
+		double floorMaxY = Double.NEGATIVE_INFINITY;
+		for (final AABB floor : floors) {
+			floorMinY = Math.min(floorMinY, floor.minY);
+			floorMaxY = Math.max(floorMaxY, floor.maxY);
+		}
+		final double halfWidth = width / 2 + BODY_ENVELOPE_ALLOWANCE;
+		final double halfLength = length / 2 + Math.max(couplingPadding1, couplingPadding2) + BODY_ENVELOPE_ALLOWANCE;
+		final AABB clampedBounds = new AABB(
+			Math.max(bodyBounds.minX, -halfWidth), Math.max(bodyBounds.minY, floorMinY - BODY_ENVELOPE_ALLOWANCE), Math.max(bodyBounds.minZ, -halfLength),
+			Math.min(bodyBounds.maxX, halfWidth), Math.min(bodyBounds.maxY, floorMaxY + BODY_ENVELOPE_ALLOWANCE * 2), Math.min(bodyBounds.maxZ, halfLength)
+		);
+		if (clampedBounds.minX > clampedBounds.maxX || clampedBounds.minY > clampedBounds.maxY || clampedBounds.minZ > clampedBounds.maxZ) {
+			MTR.LOGGER.warn("[{}] Car body geometry is entirely outside the declared vehicle envelope; falling back to the floor-based collision hull", id);
+			return null;
+		} else if (!clampedBounds.equals(bodyBounds)) {
+			MTR.LOGGER.info("[{}] Car body geometry extends outside the declared vehicle envelope; the collision hull is clamped to it", id);
+		}
+		return clampedBounds;
 	}
 
 	static void addFallbackBounds(ObjectArrayList<AABB> floors, ObjectArrayList<AABB> doorways, double width, double length, double legacyRiderOffset) {

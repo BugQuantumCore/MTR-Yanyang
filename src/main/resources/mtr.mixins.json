@@ -12,7 +12,8 @@
                 "TextFieldSelectionEndAccessor",
                 "UniversalCraftBlendStateMixin",
                 "UniversalCraftManagedGlStateMixin",
-                "UniversalCraftScissorStateMixin"
+                "UniversalCraftScissorStateMixin",
+                "BiomeWeatherCoverMixin"
         ],
         "injectors": {
                 "defaultRequire": 1

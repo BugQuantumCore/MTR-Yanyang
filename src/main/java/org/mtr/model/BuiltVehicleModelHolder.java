@@ -22,6 +22,19 @@ public final class BuiltVehicleModelHolder {
 	private final Object2ObjectOpenHashMap<PartCondition, ObjectArrayList<ModelDisplayPart>> displays;
 	public final ObjectArrayList<AABB> floors;
 	public final ObjectArrayList<AABB> doorways;
+	/**
+	 * Car-space boxes under which the weather is sheltered ({@code WEATHER_COVER} parts) — see
+	 * {@code org.mtr.client.VehicleWeatherCover}.
+	 */
+	public final ObjectArrayList<AABB> weatherCoverBoxes;
+	/**
+	 * Car-space bounds of everything this model draws (every part at every placement of its
+	 * position definitions), or {@code null} when the model has no geometry at all. The
+	 * collision hull of the car is fitted to it — see
+	 * {@code RenderVehicles#registerCarCollisionBoxes}.
+	 */
+	@Nullable
+	public final AABB bodyBounds;
 
 	public BuiltVehicleModelHolder(
 		ModelProperties modelProperties,
@@ -30,7 +43,9 @@ public final class BuiltVehicleModelHolder {
 		VertexFormat.Mode drawMode,
 		Object2ObjectOpenHashMap<PartCondition, ObjectArrayList<ModelDisplayPart>> displays,
 		ObjectArrayList<AABB> floors,
-		ObjectArrayList<AABB> doorways
+		ObjectArrayList<AABB> doorways,
+		ObjectArrayList<AABB> weatherCoverBoxes,
+		@Nullable AABB bodyBounds
 	) {
 		this.modelProperties = modelProperties;
 		this.builtModels = builtModels;
@@ -39,6 +54,8 @@ public final class BuiltVehicleModelHolder {
 		this.displays = displays;
 		this.floors = floors;
 		this.doorways = doorways;
+		this.weatherCoverBoxes = weatherCoverBoxes;
+		this.bodyBounds = bodyBounds;
 	}
 
 	public void render(StoredMatrixTransformations storedMatrixTransformations, VehicleExtension vehicle, int carNumber, boolean isWithinHalfRenderDistance, int[] scrollingDisplayIndexTracker, int light, ObjectArrayList<AABB> openDoorways, boolean fromResourcePackCreator) {

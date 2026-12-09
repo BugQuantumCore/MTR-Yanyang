@@ -5,6 +5,7 @@ import org.mtr.core.tool.ConditionalList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectDoubleImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectImmutableList;
+import org.jspecify.annotations.Nullable;
 import org.mtr.model.BuiltVehicleModelHolder;
 
 public final class VehicleResourceCache {
@@ -14,20 +15,37 @@ public final class VehicleResourceCache {
 	public final ObjectArrayList<BuiltVehicleModelHolder> builtBogie2Models;
 	public final ObjectImmutableList<AABB> floors;
 	public final ObjectImmutableList<AABB> doorways;
+	/**
+	 * Car-space boxes under which the weather is sheltered ({@code WEATHER_COVER} parts of the
+	 * car's models) — see {@code org.mtr.client.VehicleWeatherCover}.
+	 */
+	public final ObjectImmutableList<AABB> weatherCoverBoxes;
 	public final ObjectImmutableList<FloorWithNormalizedArea> floorsWithNormalizedArea;
+	/**
+	 * Car-space bounds of the body geometry of every model of the car (clamped to the
+	 * vehicle's declared envelope), or {@code null} when no model has geometry. The
+	 * collision hull of the car is fitted to it — see
+	 * {@code RenderVehicles#registerCarCollisionBoxes}.
+	 */
+	@Nullable
+	public final AABB bodyBounds;
 
 	public VehicleResourceCache(
 		ObjectArrayList<BuiltVehicleModelHolder> builtModels,
 		ObjectArrayList<BuiltVehicleModelHolder> builtBogie1Models,
 		ObjectArrayList<BuiltVehicleModelHolder> builtBogie2Models,
 		ObjectImmutableList<AABB> floors,
-		ObjectImmutableList<AABB> doorways
+		ObjectImmutableList<AABB> doorways,
+		ObjectImmutableList<AABB> weatherCoverBoxes,
+		@Nullable AABB bodyBounds
 	) {
 		this.builtModels = builtModels;
 		this.builtBogie1Models = builtBogie1Models;
 		this.builtBogie2Models = builtBogie2Models;
 		this.floors = floors;
 		this.doorways = doorways;
+		this.weatherCoverBoxes = weatherCoverBoxes;
+		this.bodyBounds = bodyBounds;
 
 		double totalArea = 0;
 		final ObjectArrayList<ObjectDoubleImmutablePair<AABB>> floorsWithArea = new ObjectArrayList<>();

@@ -233,6 +233,18 @@ public final class VehicleCollisions {
                 snapshotDirty = false;
         }
 
+        /**
+         * World-space collision boxes currently registered for one car (render thread only —
+         * the per-frame registration pass publishes them). Empty when the car has no box.
+         *
+         * @param vehicleId the vehicle (train) the car belongs to
+         * @param carNumber the car index within the vehicle
+         */
+        public static List<AABB> getBoxes(long vehicleId, int carNumber) {
+                final Entry entry = ENTRIES.get(new CarKey(vehicleId, carNumber));
+                return entry == null ? List.of() : entry.boxes;
+        }
+
         /** Removes an embarked vehicle immediately, rather than leaving its old hull for 500 ms. */
         public static void removeVehicle(long vehicleId) {
                 final var iterator = ENTRIES.values().iterator();

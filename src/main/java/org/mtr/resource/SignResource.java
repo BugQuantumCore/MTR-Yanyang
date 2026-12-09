@@ -277,20 +277,31 @@ public final class SignResource extends SignResourceSchema {
 		if (station == null) {
 			return new ObjectArrayList<>();
 		} else {
-			final ObjectArrayList<StationExit> stationExitsSorted = new ObjectArrayList<>(station.getExits());
+			// Every distinct exit identifier (the leading run of the same character type,
+			// e.g. the "A" of "A1") becomes exactly one aggregated entry carrying the
+			// destinations of every exit sharing it. An exit whose name is only the
+			// identifier ("A") IS that entry: it used to be listed both as the aggregated
+			// parent and as itself, so the sign selector and the sign itself showed the
+			// exit twice and an edited destination did not show up on the aggregated tile
+			// (upstream issue #1492). Sub-exits ("A1") are listed separately and still
+			// contribute to the aggregated entry.
+			final ObjectArrayList<StationExit> stationExitsSorted = new ObjectArrayList<>();
 			final Object2ObjectOpenHashMap<String, StationExit> addedParentExits = new Object2ObjectOpenHashMap<>();
 
 			station.getExits().forEach(stationExit -> {
 				final String[] stationExitNameSplit = DataHelper.getSplitStationExitName(stationExit.getName());
-				if (!addedParentExits.containsKey(stationExitNameSplit[0])) {
-					final StationExit newExit = new StationExit();
-					newExit.setName(stationExitNameSplit[0]);
-					stationExitsSorted.add(newExit);
-					addedParentExits.put(stationExitNameSplit[0], newExit);
+				StationExit parentExit = addedParentExits.get(stationExitNameSplit[0]);
+				if (parentExit == null) {
+					// Always a copy: the station's own exit objects are live client data and
+					// must not accumulate destinations on every render.
+					parentExit = new StationExit();
+					parentExit.setName(stationExitNameSplit[0]);
+					addedParentExits.put(stationExitNameSplit[0], parentExit);
+					stationExitsSorted.add(parentExit);
 				}
-				final StationExit parentExit = addedParentExits.get(stationExitNameSplit[0]);
-				if (parentExit != null && parentExit != stationExit) {
-					parentExit.getDestinations().addAll(stationExit.getDestinations());
+				parentExit.getDestinations().addAll(stationExit.getDestinations());
+				if (!stationExitNameSplit[1].isEmpty()) {
+					stationExitsSorted.add(stationExit);
 				}
 			});
 

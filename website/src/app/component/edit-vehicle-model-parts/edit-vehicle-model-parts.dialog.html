@@ -27,16 +27,16 @@
 <mat-dialog-actions>
 	<form class="row gap center wide" [formGroup]="formGroup">
 		<div class="spacing"></div>
-		@if (hasNormal && (hasFloorOrDoorway || hasSeat || hasDisplay)) {
+		@if (hasNormal && (hasFloorDoorwayOrWeatherCover || hasSeat || hasDisplay)) {
 			<mat-checkbox (change)="filterData()" formControlName="showNormalParts">显示普通部件</mat-checkbox>
 		}
-		@if (hasFloorOrDoorway && (hasNormal || hasSeat || hasDisplay)) {
-			<mat-checkbox (change)="filterData()" formControlName="showFloorsAndDoorways">显示地板与门位</mat-checkbox>
+		@if (hasFloorDoorwayOrWeatherCover && (hasNormal || hasSeat || hasDisplay)) {
+			<mat-checkbox (change)="filterData()" formControlName="showFloorsAndDoorways">显示地板、门位与遮雨罩</mat-checkbox>
 		}
-		@if (hasSeat && (hasNormal || hasFloorOrDoorway || hasDisplay)) {
+		@if (hasSeat && (hasNormal || hasFloorDoorwayOrWeatherCover || hasDisplay)) {
 			<mat-checkbox (change)="filterData()" formControlName="showSeats">显示座椅</mat-checkbox>
 		}
-		@if (hasDisplay && (hasNormal || hasFloorOrDoorway || hasSeat)) {
+		@if (hasDisplay && (hasNormal || hasFloorDoorwayOrWeatherCover || hasSeat)) {
 			<mat-checkbox (change)="filterData()" formControlName="showDisplays">显示显示屏</mat-checkbox>
 		}
 		<div>

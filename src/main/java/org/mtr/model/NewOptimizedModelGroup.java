@@ -64,6 +64,51 @@ public final class NewOptimizedModelGroup {
                 }
         }
 
+        /**
+         * Bounds of this group's geometry in the stored-vertex frame &mdash; the frame
+         * {@link StoredVertexData#modify} places from (the blockbench loaders additionally
+         * reverse the element corners into {@link #boxes}, so those are not in this frame).
+         * The Java vertex data is the exact source; a native-only group (no Java vertex data)
+         * falls back to its native AABBs, which the native OBJ loader reports in this frame.
+         *
+         * @param bounds out-parameter: {@code {minX, minY, minZ, maxX, maxY, maxZ}}
+         * @return whether the group has any geometry at all
+         */
+        public boolean vertexBounds(double[] bounds) {
+                bounds[0] = Double.POSITIVE_INFINITY;
+                bounds[1] = Double.POSITIVE_INFINITY;
+                bounds[2] = Double.POSITIVE_INFINITY;
+                bounds[3] = Double.NEGATIVE_INFINITY;
+                bounds[4] = Double.NEGATIVE_INFINITY;
+                bounds[5] = Double.NEGATIVE_INFINITY;
+                boolean found = false;
+                for (final Object2ObjectOpenHashMap<ResourceLocation, ObjectArrayList<StoredVertexData>> byTexture : storedVertexConsumersForRenderStageAndTexture.values()) {
+                        for (final ObjectArrayList<StoredVertexData> storedVertexDataList : byTexture.values()) {
+                                for (final StoredVertexData storedVertexData : storedVertexDataList) {
+                                        bounds[0] = Math.min(bounds[0], storedVertexData.x());
+                                        bounds[1] = Math.min(bounds[1], storedVertexData.y());
+                                        bounds[2] = Math.min(bounds[2], storedVertexData.z());
+                                        bounds[3] = Math.max(bounds[3], storedVertexData.x());
+                                        bounds[4] = Math.max(bounds[4], storedVertexData.y());
+                                        bounds[5] = Math.max(bounds[5], storedVertexData.z());
+                                        found = true;
+                                }
+                        }
+                }
+                if (!found) {
+                        for (final AABB box : boxes) {
+                                bounds[0] = Math.min(bounds[0], box.minX);
+                                bounds[1] = Math.min(bounds[1], box.minY);
+                                bounds[2] = Math.min(bounds[2], box.minZ);
+                                bounds[3] = Math.max(bounds[3], box.maxX);
+                                bounds[4] = Math.max(bounds[4], box.maxY);
+                                bounds[5] = Math.max(bounds[5], box.maxZ);
+                                found = true;
+                        }
+                }
+                return found;
+        }
+
         public Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> build(VertexFormat.Mode drawMode) {
                 final Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> newOptimizedModels = new Object2ObjectOpenHashMap<>(RenderStage.values().length);
                 storedVertexConsumersForRenderStageAndTexture.forEach((renderStage, storedVertexConsumerForTexture) -> {

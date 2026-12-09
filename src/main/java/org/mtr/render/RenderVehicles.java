@@ -23,6 +23,7 @@ import org.mtr.core.data.VehicleCar;
 import org.mtr.core.tool.Utilities;
 import org.mtr.core.tool.Vector;
 import org.mtr.data.IGui;
+import org.mtr.data.VehicleExtension;
 import org.mtr.item.ItemDriverKey;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntObjectImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
@@ -38,6 +39,7 @@ import org.mtr.tool.GuiHelper;
 import org.mtr.tool.Interpolation;
 import org.mtr.tool.VehicleCollisions;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -221,11 +223,20 @@ public final class RenderVehicles {
                                         }
                                         final double oscillationAmount = vehicle.persistentVehicleData.getOscillation(carNumber).getAmount() * Config.getClient().getVehicleOscillationMultiplier();
 
-                                        // Register this car's collision box (为列车添加完整碰撞箱). Skipped for the
-                                        // vehicle the player is riding (the rider walks freely inside the car) and for cars
-                                        // far from the camera (their boxes would never be queried).
+                                        // Register this car's collision box (为列车添加完整碰撞箱), fitted to the car
+                                        // body geometry. Skipped for the vehicle the player is riding (the rider walks
+                                        // freely inside the car) and for cars far from the camera (their boxes would
+                                        // never be queried).
+                                        final ItemDriverKey driverKey = canRide && !VehicleRidingMovement.isRiding(vehicle.getId()) ? VehicleRidingMovement.getValidHoldingKey(vehicle.vehicleExtraData.getDepotId()) : null;
+                                        final boolean canBoardWithKey = driverKey != null && (driverKey.canBoardAnyVehicle || vehicle.vehicleExtraData.getIsManualAllowed());
                                         if (!ridingAnyVehicle[0] && distanceFromCamera <= 128) {
                                                 registerCarCollisionBoxes(vehicle.getId(), carNumber, clientWorld, absoluteVehicleCarPositionAndRotation, vehicleResourceCache, openDoorways);
+                                                // Touching the solid hull with a key that may board this vehicle mounts the player
+                                                // onto the nearest floor — the hull would otherwise seal a car with closed doors
+                                                // even for its driver (持司机钥匙接触列车即可上车).
+                                                if (canBoardWithKey && boardWithDriverKey(vehicle, carNumber, clientPlayerEntity, playerPosition, absoluteVehicleCarPositionAndRotation, vehicleResourceCache)) {
+                                                        ridingAnyVehicle[0] = true;
+                                                }
                                         }
 
                                         if (canRide) {
@@ -234,17 +245,15 @@ public final class RenderVehicles {
                                                 if (vehicleResourceCache != null) {
                                                         vehicleResourceCache.floors.forEach(floor -> {
                                                                 floorsAndDoorways.add(new ObjectBooleanImmutablePair<>(floor, true));
-                                                                if (!VehicleRidingMovement.isRiding(vehicle.getId())) {
-                                                                        final ItemDriverKey driverKey = VehicleRidingMovement.getValidHoldingKey(vehicle.vehicleExtraData.getDepotId());
-                                                                        if (driverKey != null && (driverKey.canBoardAnyVehicle || vehicle.vehicleExtraData.getIsManualAllowed())) {
-                                                                                openFloorsAndDoorways.add(floor);
-                                                                        }
+                                                                if (canBoardWithKey) {
+                                                                        openFloorsAndDoorways.add(floor);
                                                                 }
                                                                 RenderVehicleHelper.renderFloorOrDoorway(floor, GuiHelper.WHITE_COLOR, playerPosition, vehicleCarRenderingPositionAndRotation, offsetVector == null);
                                                                 // Find the floors with the lowest and highest Z values to be used to define where the gangways are
                                                                 gangwayMovementPositions1.check(floor);
                                                                 gangwayMovementPositions2.check(floor);
                                                         });
+                                                        vehicleResourceCache.weatherCoverBoxes.forEach(weatherCoverBox -> RenderVehicleHelper.renderWeatherCover(weatherCoverBox, playerPosition, vehicleCarRenderingPositionAndRotation, offsetVector == null));
                                                 }
 
                                                 openDoorways.forEach(doorway -> {
@@ -448,11 +457,16 @@ public final class RenderVehicles {
         /**
          * Registers the world-space collision boxes of one car with {@link VehicleCollisions}.
          *
-         * <p>The car-local hull is the union of the resource's floor and doorway boxes, padded
-         * to the physical car body (walls, ends, underframe, roof). When the car is standing at
-         * a platform with open doors, the open doorway z-corridors are carved out of the hull —
-         * splitting it into up-to-several boxes along the car length — so stepping through an
-         * open door to board is never blocked. The resulting local boxes are rotated into world
+         * <p>The car-local hull is the bounds of the car body geometry the model reports
+         * ({@link VehicleResourceCache#bodyBounds}, derived from every part's vertices at every
+         * placement, in the same car frame as the floors) plus a hair of margin, so the collision
+         * hugs the train's exterior instead of a padded walkable area; vertically it always spans
+         * the floors. A model without any geometry falls back to the legacy hull — the union of
+         * the resource's floor and doorway boxes, padded to an estimated body (walls, ends,
+         * underframe, roof). When the car is standing at a platform with open doors, the open
+         * doorway z-corridors are carved out of the hull — splitting it into up-to-several boxes
+         * along the car length — so stepping through an open door to board is never blocked.
+         * The resulting local boxes are rotated into world
          * space with the car's full yaw/pitch/roll (the bounding box of the eight rotated
          * corners, exact for flat track and a tight bound on gradients) and published per
          * car; {@link VehicleCollisions} derives the per-car velocity from consecutive frames
@@ -490,6 +504,7 @@ public final class RenderVehicles {
                 double maxY = Double.NEGATIVE_INFINITY;
                 double maxZ = Double.NEGATIVE_INFINITY;
                 double floorTopLocalY = Double.NEGATIVE_INFINITY;
+                double floorBottomLocalY = Double.POSITIVE_INFINITY;
                 for (final AABB floor : vehicleResourceCache.floors) {
                         minX = Math.min(minX, floor.minX);
                         minY = Math.min(minY, floor.minY);
@@ -498,6 +513,7 @@ public final class RenderVehicles {
                         maxY = Math.max(maxY, floor.maxY);
                         maxZ = Math.max(maxZ, floor.maxZ);
                         floorTopLocalY = Math.max(floorTopLocalY, floor.maxY);
+                        floorBottomLocalY = Math.min(floorBottomLocalY, floor.minY);
                 }
                 for (final AABB doorway : vehicleResourceCache.doorways) {
                         minX = Math.min(minX, doorway.minX);
@@ -507,29 +523,47 @@ public final class RenderVehicles {
                         maxY = Math.max(maxY, doorway.maxY);
                         maxZ = Math.max(maxZ, doorway.maxZ);
                 }
-                if (minX == Double.POSITIVE_INFINITY) {
-                        // Neither floors nor doorways — nothing to anchor a body box on.
-                        return;
-                }
-                if (floorTopLocalY == Double.NEGATIVE_INFINITY) {
-                        // Doorway-only resource — fall back to the hull top so the platform guard
-                        // still has a sane reference level.
-                        floorTopLocalY = maxY;
-                }
-                final double floorY = carPositionAndRotation.position.y() + floorTopLocalY;
+                final double floorY;
+                final AABB bodyBounds = vehicleResourceCache.bodyBounds;
+                if (bodyBounds != null) {
+                        // Hull fitted to the car body geometry (碰撞箱贴合列车外部结构): the same car frame
+                        // as the floors, so the solid box ends exactly where the visible body ends.
+                        // A hair of margin keeps a player standing flush against the body from being
+                        // depenetrated by float noise; vertically the hull always spans the floors so
+                        // the walkable level is inside it.
+                        final double HULL_MARGIN = 0.02;
+                        minX = bodyBounds.minX - HULL_MARGIN;
+                        maxX = bodyBounds.maxX + HULL_MARGIN;
+                        minZ = bodyBounds.minZ - HULL_MARGIN;
+                        maxZ = bodyBounds.maxZ + HULL_MARGIN;
+                        minY = Math.min(bodyBounds.minY, floorBottomLocalY) - HULL_MARGIN;
+                        maxY = Math.max(bodyBounds.maxY, floorTopLocalY) + HULL_MARGIN;
+                        floorY = carPositionAndRotation.position.y() + (floorTopLocalY == Double.NEGATIVE_INFINITY ? bodyBounds.maxY : floorTopLocalY);
+                } else {
+                        if (minX == Double.POSITIVE_INFINITY) {
+                                // Neither floors nor doorways — nothing to anchor a body box on.
+                                return;
+                        }
+                        if (floorTopLocalY == Double.NEGATIVE_INFINITY) {
+                                // Doorway-only resource — fall back to the hull top so the platform guard
+                                // still has a sane reference level.
+                                floorTopLocalY = maxY;
+                        }
+                        floorY = carPositionAndRotation.position.y() + floorTopLocalY;
 
-                // Pad the walkable hull out to the physical car body: side walls, car ends,
-                // underframe/bogies below the floor, roof above it.
-                final double WALL_PADDING = 0.5;
-                final double END_PADDING = 0.5;
-                final double UNDER_PADDING = 0.75;
-                final double ROOF_PADDING = 1.25;
-                minX -= WALL_PADDING;
-                maxX += WALL_PADDING;
-                minZ -= END_PADDING;
-                maxZ += END_PADDING;
-                minY -= UNDER_PADDING;
-                maxY += ROOF_PADDING;
+                        // Pad the walkable hull out to the physical car body: side walls, car ends,
+                        // underframe/bogies below the floor, roof above it.
+                        final double WALL_PADDING = 0.5;
+                        final double END_PADDING = 0.5;
+                        final double UNDER_PADDING = 0.75;
+                        final double ROOF_PADDING = 1.25;
+                        minX -= WALL_PADDING;
+                        maxX += WALL_PADDING;
+                        minZ -= END_PADDING;
+                        maxZ += END_PADDING;
+                        minY -= UNDER_PADDING;
+                        maxY += ROOF_PADDING;
+                }
 
                 // Carve the open doorway corridors (z ranges, with a little slack) out of the hull;
                 // the complementary z segments each become one full-width collision box.
@@ -562,6 +596,99 @@ public final class RenderVehicles {
                         worldBoxes.add(transform.apply(localBox));
                 }
                 VehicleCollisions.updateCar(vehicleId, carNumber, clientWorld.dimension(), worldBoxes, floorY);
+        }
+
+        /**
+         * "Touching" distance for {@link #boardWithDriverKey}: the hull is solid, so the
+         * closest a standing player gets is flush against it; a short reach turns that
+         * contact into a board.
+         */
+        private static final double DRIVER_KEY_BOARD_REACH = 0.5;
+        /**
+         * Greatest height difference between the player's feet and a floor for
+         * {@link #boardWithDriverKey} to mount onto it (a step down from a high platform, a
+         * step up from the track).
+         */
+        private static final double DRIVER_KEY_BOARD_HEIGHT = 2.5;
+
+        /**
+         * Touch-to-board with a driver key (持司机钥匙接触列车即可上车): when the local player,
+         * holding a key that may board the vehicle, touches the car's collision hull — the solid
+         * box fitted to the car body — while the vehicle is standing still, the player is mounted
+         * onto the floor of this car closest to the touch point. Without this the solid hull would
+         * make a car with closed doors unreachable even for its driver: the floors the key
+         * normally unlocks as mount points lie behind the hull.
+         *
+         * @param vehicle                            the vehicle (train) the car belongs to
+         * @param carNumber                         the car index within the vehicle
+         * @param clientPlayerEntity                the local player
+         * @param playerPosition                    the player's position relative to the car
+         * @param absoluteVehicleCarPositionAndRotation the car's absolute world position and rotation
+         * @param vehicleResourceCache              the car's cached resource (floors); no-op when {@code null}
+         * @return whether the player was mounted onto this car
+         */
+        private static boolean boardWithDriverKey(VehicleExtension vehicle, int carNumber, LocalPlayer clientPlayerEntity, Vec3 playerPosition, PositionAndRotation absoluteVehicleCarPositionAndRotation, @Nullable VehicleResourceCache vehicleResourceCache) {
+                if (vehicleResourceCache == null || vehicleResourceCache.floors.isEmpty() || vehicle.isMoving() || !VehicleRidingMovement.canBoardByTouch()) {
+                        return false;
+                }
+
+                final List<AABB> carBoxes = VehicleCollisions.getBoxes(vehicle.getId(), carNumber);
+                if (carBoxes.isEmpty()) {
+                        return false;
+                }
+
+                final AABB playerBox = clientPlayerEntity.getBoundingBox().inflate(DRIVER_KEY_BOARD_REACH);
+                boolean touching = false;
+                for (final AABB carBox : carBoxes) {
+                        if (carBox.intersects(playerBox)) {
+                                touching = true;
+                                break;
+                        }
+                }
+                if (!touching) {
+                        return false;
+                }
+
+                // The floor of this car closest to the touch point, within a step or two of the player's feet
+                AABB floor = null;
+                double distance = Double.POSITIVE_INFINITY;
+                for (final AABB checkFloor : vehicleResourceCache.floors) {
+                        final double yDifference = Math.abs(checkFloor.maxY - playerPosition.y);
+                        if (yDifference > DRIVER_KEY_BOARD_HEIGHT) {
+                                continue;
+                        }
+                        final double xDifference = Math.max(0, Math.max(checkFloor.minX - playerPosition.x, playerPosition.x - checkFloor.maxX));
+                        final double zDifference = Math.max(0, Math.max(checkFloor.minZ - playerPosition.z, playerPosition.z - checkFloor.maxZ));
+                        final double checkDistance = xDifference * xDifference + zDifference * zDifference + yDifference * yDifference;
+                        if (checkDistance < distance) {
+                                distance = checkDistance;
+                                floor = checkFloor;
+                        }
+                }
+                if (floor == null) {
+                        return false;
+                }
+
+                // Mount a player's width inside the floor edge, so the rider never starts inside the hull
+                final double mountX = clampInsideFloor(playerPosition.x, floor.minX, floor.maxX);
+                final double mountZ = clampInsideFloor(playerPosition.z, floor.minZ, floor.maxZ);
+                final ObjectArrayList<AABB> mountPoint = new ObjectArrayList<>();
+                mountPoint.add(new AABB(mountX - 0.1, floor.maxY - 0.1, mountZ - 0.1, mountX + 0.1, floor.maxY, mountZ + 0.1));
+                VehicleRidingMovement.startRiding(mountPoint, vehicle.vehicleExtraData.getDepotId(), vehicle.vehicleExtraData.getSidingId(), vehicle.getId(), carNumber, mountX, floor.maxY, mountZ, absoluteVehicleCarPositionAndRotation.yaw);
+                if (VehicleRidingMovement.isRiding(vehicle.getId())) {
+                        // The hull must not catch the rider on the movement pass before the next
+                        // frame's registration skip.
+                        VehicleCollisions.removeVehicle(vehicle.getId());
+                        return true;
+                }
+                return false;
+        }
+
+        /** Clamps a coordinate into {@code [min, max]}, keeping half a player width off both edges; the centre when the span is too narrow. */
+        private static double clampInsideFloor(double value, double min, double max) {
+                final double low = min + RenderVehicleHelper.HALF_PLAYER_WIDTH;
+                final double high = max - RenderVehicleHelper.HALF_PLAYER_WIDTH;
+                return low > high ? (min + max) / 2 : Math.clamp(value, low, high);
         }
 
         /** Rotation coefficients shared by every doorway segment of one car. */

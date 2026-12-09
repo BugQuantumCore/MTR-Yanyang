@@ -19,6 +19,7 @@ import org.mtr.client.CustomResourceLoader;
 import org.mtr.client.DynamicTextureCache;
 import org.mtr.client.IDrawing;
 import org.mtr.client.MinecraftClientData;
+import org.mtr.client.VehicleWeatherCover;
 import org.mtr.config.Config;
 import org.mtr.core.data.Depot;
 import org.mtr.core.data.Platform;
@@ -338,6 +339,7 @@ public final class MTRClient {
                         movePlayer = null;
                         RenderPassengers.clear();
                         RenderVehicles.clear();
+                        VehicleWeatherCover.clear();
                         RenderSignalBase.clearNodePosCache();
                         DynamicTextureCache.instance.close();
                         if (webserver != null) {
@@ -358,6 +360,8 @@ public final class MTRClient {
                         lastMillis = currentMillis;
                         gameMillis += millisElapsed;
                         BetaWarningScreen.handle();
+                        // Weather shelter of train cars: refresh the cached car poses once per client tick.
+                        VehicleWeatherCover.tick();
 
                         while (org.mtr.registry.KeyBindings.TOGGLE_DEBUG_OVERLAY.consumeClick()) {
                                 org.mtr.render.DebugOverlayRenderer.toggle();
@@ -371,6 +375,7 @@ public final class MTRClient {
                         // If world or dimension changed, reset the data
                         if (clientWorld != null && (lastClientWorld == null || !lastClientWorld.equals(clientWorld))) {
                                 lastClientWorld = clientWorld;
+                                VehicleWeatherCover.clear();
                                 BlockTrainAnnouncer.clearQueue();
                                 RenderSignalBase.clearNodePosCache();
                                 if (mapTileProvider != null) {

@@ -14,7 +14,6 @@ import org.mtr.data.IGui;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2LongArrayMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
-import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.mtr.render.MainRenderer;
 import org.mtr.render.MoreRenderLayers;
 import org.mtr.resource.ResourceManagerHelper;
@@ -66,7 +65,12 @@ public class DynamicTextureCache implements IGui {
         private volatile Font fontCjk;
 
         private final Object2ObjectLinkedOpenHashMap<String, DynamicResource> dynamicResources = new Object2ObjectLinkedOpenHashMap<>();
-        private final ObjectOpenHashSet<String> generatingResources = new ObjectOpenHashSet<>();
+        /**
+         * In-flight generations, keyed by cache key and valued by the {@link #resourceEpoch}
+         * the request was made in. Render-thread only: the generation worker releases its
+         * entries through {@link #resourceRegistryQueue} (see {@link #releaseGenerating}).
+         */
+        private final Object2LongArrayMap<String> generatingResources = new Object2LongArrayMap<>();
         private final ConcurrentLinkedQueue<Runnable> resourceRegistryQueue = new ConcurrentLinkedQueue<>();
         private volatile long resourceEpoch;
         private volatile boolean closed;
@@ -104,7 +108,11 @@ public class DynamicTextureCache implements IGui {
                 resourceEpoch++;
                 MTR.LOGGER.debug("Refreshing dynamic resources; {} textures in memory; {} textures queued to be destroyed", dynamicResources.size(), deletedResources.size());
                 dynamicResources.values().forEach(dynamicResource -> dynamicResource.needsRefresh = true);
-                generatingResources.clear();
+                // The in-flight map is deliberately left alone: every request made before this
+                // refresh is stale now, and its task releases its own entry when it finishes
+                // (unless a newer request has taken the key over) — see releaseGenerating.
+                // Clearing it here used to let the stale task's early return leave the key
+                // marked as generating forever.
         }
 
         /**
@@ -355,7 +363,7 @@ public class DynamicTextureCache implements IGui {
                 if (dynamicResource != null) {
                         dynamicResource.expiryTime = System.currentTimeMillis() + COOLDOWN_TIME;
                 }
-                if (closed || dynamicResource != null && !dynamicResource.needsRefresh || generatingResources.contains(key) || generatingResources.size() >= MAX_PENDING_TEXTURES) {
+                if (closed || dynamicResource != null && !dynamicResource.needsRefresh || generatingResources.containsKey(key) || generatingResources.size() >= MAX_PENDING_TEXTURES) {
                         return dynamicResource == null ? defaultRenderingColor.dynamicResource : dynamicResource;
                 }
 
@@ -363,10 +371,14 @@ public class DynamicTextureCache implements IGui {
                 final int maximumImageSize = MAX_IMAGE_SIZE * (int) Math.pow(2, Config.getClient().getDynamicTextureResolution());
                 final boolean accepted = MainRenderer.WORKER_THREAD.scheduleDynamicTextures(() -> {
                         if (closed || requestEpoch != resourceEpoch) {
+                                // Stale before it even started (a refresh or reload happened since the
+                                // request). Hand the release to the render thread, which owns the map.
+                                resourceRegistryQueue.offer(() -> releaseGenerating(key, requestEpoch));
                                 return;
                         }
                         try {
                                 if (!loadFonts(requestEpoch)) {
+                                        resourceRegistryQueue.offer(() -> releaseGenerating(key, requestEpoch));
                                         return;
                                 }
                                 RouteMapGenerator.setConstants();
@@ -377,6 +389,11 @@ public class DynamicTextureCache implements IGui {
                                                 if (nativeImage != null) {
                                                         nativeImage.close();
                                                 }
+                                                // A refresh landed while this was rasterising: the result is
+                                                // stale, and the key must not stay marked as generating — the
+                                                // next request (the refresh flagged the old texture) has to be
+                                                // able to schedule a fresh generation.
+                                                resourceRegistryQueue.offer(() -> releaseGenerating(key, requestEpoch));
                                         } else {
                                                 resourceRegistryQueue.offer(() -> registerResource(key, requestEpoch, nativeImage));
                                         }
@@ -386,17 +403,32 @@ public class DynamicTextureCache implements IGui {
                                 // sign, a linker error) used to leave the key stuck in
                                 // generatingResources forever, so that texture never regenerated.
                                 MTR.LOGGER.error("Failed to generate dynamic texture {}", key, e);
-                                resourceRegistryQueue.offer(() -> {
-                                        if (requestEpoch == resourceEpoch) {
-                                                generatingResources.remove(key);
-                                        }
-                                });
+                                resourceRegistryQueue.offer(() -> releaseGenerating(key, requestEpoch));
                         }
                 });
                 if (accepted) {
-                        generatingResources.add(key);
+                        generatingResources.put(key, requestEpoch);
+                        if (dynamicResource != null) {
+                                // Exactly one regeneration per refresh, like upstream: the old texture keeps
+                                // drawing until the new one registers, and a generation that yields no
+                                // image (or fails) must not be retried every frame until the next refresh.
+                                dynamicResource.needsRefresh = false;
+                        }
                 }
                 return dynamicResource == null ? defaultRenderingColor.dynamicResource : dynamicResource;
+        }
+
+        /**
+         * Render-thread bookkeeping: drops an in-flight marker, unless a newer request has
+         * taken the key over in the meantime (then that request owns the release).
+         *
+         * @param key          the cache key of the finished or abandoned generation
+         * @param requestEpoch the {@link #resourceEpoch} the generation was requested in
+         */
+        private void releaseGenerating(String key, long requestEpoch) {
+                if (generatingResources.getLong(key) == requestEpoch) {
+                        generatingResources.remove(key);
+                }
         }
 
         private boolean loadFonts(long requestEpoch) {
@@ -443,6 +475,7 @@ public class DynamicTextureCache implements IGui {
                         if (image != null) {
                                 image.close();
                         }
+                        releaseGenerating(key, requestEpoch);
                         return;
                 }
                 DynamicTexture texture = null;
@@ -471,7 +504,7 @@ public class DynamicTextureCache implements IGui {
                                         texture.close();
                                 }
                         }
-                        generatingResources.remove(key);
+                        releaseGenerating(key, requestEpoch);
                 }
         }
 

@@ -31,6 +31,12 @@ public class RenderVehicleHelper {
 	private static final int CHECK_DOOR_RADIUS_Y = 2;
 	private static final double RIDE_STEP_THRESHOLD = 0.75;
 	/**
+	 * Vertical bounds of the "sheltered" band of a {@code WEATHER_COVER} box relative to the
+	 * queried position's feet: the cover's underside must be at least this far above them ...
+	 */
+	private static final double WEATHER_COVER_MIN_Y_OFFSET = 0.5;
+	private static final double WEATHER_COVER_HEAD_Y_OFFSET = 1.5;
+	/**
 	 * Memoised doorway scans for {@link #checkAndOpenNearbyDoors}. The scan walks ~45 block
 	 * states per doorway (platform blocks, unlocked PSD/APG doors) and used to run for every
 	 * doorway of every stopped car on every frame: a train waiting at a platform with its
@@ -169,10 +175,6 @@ public class RenderVehicleHelper {
 	public static void renderFloorOrDoorway(AABB floorOrDoorway, int color, Vec3 playerPosition, PositionAndRotation positionAndRotation, boolean useOffset) {
 		final LocalPlayer clientPlayerEntity = Minecraft.getInstance().player;
 		if (clientPlayerEntity != null && clientPlayerEntity.isHolding(Items.BRUSH.get())) {
-			final Vec3 corner1 = positionAndRotation.transformForwards(new Vec3(floorOrDoorway.minX, floorOrDoorway.maxY, floorOrDoorway.minZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
-			final Vec3 corner2 = positionAndRotation.transformForwards(new Vec3(floorOrDoorway.maxX, floorOrDoorway.maxY, floorOrDoorway.minZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
-			final Vec3 corner3 = positionAndRotation.transformForwards(new Vec3(floorOrDoorway.maxX, floorOrDoorway.maxY, floorOrDoorway.maxZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
-			final Vec3 corner4 = positionAndRotation.transformForwards(new Vec3(floorOrDoorway.minX, floorOrDoorway.maxY, floorOrDoorway.maxZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
 			final int newColor = boxContains(floorOrDoorway,
 				playerPosition.x - HALF_PLAYER_WIDTH,
 				playerPosition.y,
@@ -190,13 +192,47 @@ public class RenderVehicleHelper {
 				playerPosition.y,
 				playerPosition.z + HALF_PLAYER_WIDTH
 			) ? 0xFF00FF00 : color;
-			MainRenderer.scheduleRender(QueuedRenderLayer.LINES, (matrixStack, vertexConsumer, offset) -> {
-				drawLine(matrixStack, vertexConsumer, corner1, corner2, useOffset ? offset : Vec3.ZERO, newColor);
-				drawLine(matrixStack, vertexConsumer, corner2, corner3, useOffset ? offset : Vec3.ZERO, newColor);
-				drawLine(matrixStack, vertexConsumer, corner3, corner4, useOffset ? offset : Vec3.ZERO, newColor);
-				drawLine(matrixStack, vertexConsumer, corner4, corner1, useOffset ? offset : Vec3.ZERO, newColor);
-			});
+			renderBoxPlane(floorOrDoorway, floorOrDoorway.maxY, newColor, positionAndRotation, useOffset);
 		}
+	}
+
+	/**
+	 * Brush-in-hand visualisation of a {@code WEATHER_COVER} box: its underside is outlined in
+	 * cyan, turning green while the player stands under it.
+	 */
+	public static void renderWeatherCover(AABB weatherCoverBox, Vec3 playerPosition, PositionAndRotation positionAndRotation, boolean useOffset) {
+		final LocalPlayer clientPlayerEntity = Minecraft.getInstance().player;
+		if (clientPlayerEntity != null && clientPlayerEntity.isHolding(Items.BRUSH.get())) {
+			final int color = isBelowWeatherCover(weatherCoverBox, playerPosition.x, playerPosition.y, playerPosition.z) ? 0xFF00FF00 : 0xFF00FFFF;
+			renderBoxPlane(weatherCoverBox, weatherCoverBox.minY, color, positionAndRotation, useOffset);
+		}
+	}
+
+	/**
+	 * @return whether a position (feet level {@code y}) in car space stands under a weather
+	 *         cover box: within its X/Z footprint (with half a player width of slack) and with
+	 *         the cover's underside above the feet and its top above the head
+	 */
+	public static boolean isBelowWeatherCover(AABB weatherCoverBox, double playerX, double playerY, double playerZ) {
+		return playerX + HALF_PLAYER_WIDTH >= weatherCoverBox.minX
+			&& playerX - HALF_PLAYER_WIDTH <= weatherCoverBox.maxX
+			&& playerZ + HALF_PLAYER_WIDTH >= weatherCoverBox.minZ
+			&& playerZ - HALF_PLAYER_WIDTH <= weatherCoverBox.maxZ
+			&& weatherCoverBox.minY >= playerY + WEATHER_COVER_MIN_Y_OFFSET
+			&& weatherCoverBox.maxY >= playerY + WEATHER_COVER_HEAD_Y_OFFSET;
+	}
+
+	private static void renderBoxPlane(AABB box, double y, int color, PositionAndRotation positionAndRotation, boolean useOffset) {
+		final Vec3 corner1 = positionAndRotation.transformForwards(new Vec3(box.minX, y, box.minZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
+		final Vec3 corner2 = positionAndRotation.transformForwards(new Vec3(box.maxX, y, box.minZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
+		final Vec3 corner3 = positionAndRotation.transformForwards(new Vec3(box.maxX, y, box.maxZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
+		final Vec3 corner4 = positionAndRotation.transformForwards(new Vec3(box.minX, y, box.maxZ), Vec3::xRot, Vec3::yRot, Vec3::zRot, Vec3::add);
+		MainRenderer.scheduleRender(QueuedRenderLayer.LINES, (matrixStack, vertexConsumer, offset) -> {
+			drawLine(matrixStack, vertexConsumer, corner1, corner2, useOffset ? offset : Vec3.ZERO, color);
+			drawLine(matrixStack, vertexConsumer, corner2, corner3, useOffset ? offset : Vec3.ZERO, color);
+			drawLine(matrixStack, vertexConsumer, corner3, corner4, useOffset ? offset : Vec3.ZERO, color);
+			drawLine(matrixStack, vertexConsumer, corner4, corner1, useOffset ? offset : Vec3.ZERO, color);
+		});
 	}
 
 	public static boolean boxContains(AABB box, double x, double y, double z) {

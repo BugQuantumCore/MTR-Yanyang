@@ -67,6 +67,14 @@ public class VehicleRidingMovement {
 	private static final int RIDING_COOLDOWN = 5;
 	private static final int SHIFT_ACTIVATE_TICKS = 30;
 	private static final int DISMOUNT_PROGRESS_BAR_LENGTH = 30;
+	/**
+	 * Driver-key hull boarding (touching the train while holding a key mounts the player) is
+	 * blocked for this long after a dismount: a rider who steps out of a car whose doors are
+	 * closed is evicted through the hull by the depenetration pass and ends up standing right
+	 * against it, which must not immediately put them back inside.
+	 */
+	private static final long TOUCH_BOARD_COOLDOWN_MILLIS = 3000;
+	private static long touchBoardCooldownUntilMillis;
 
 	public static void tick() {
 		final Minecraft minecraftClient = Minecraft.getInstance();
@@ -154,10 +162,21 @@ public class VehicleRidingMovement {
 	 * Dismount the player from the current vehicle and reset riding state.
 	 */
 	private static void stopRiding() {
+		if (ridingVehicleId != 0) {
+			touchBoardCooldownUntilMillis = System.currentTimeMillis() + TOUCH_BOARD_COOLDOWN_MILLIS;
+		}
 		sendUpdate(true);
 		ridingDepotId = 0;
 		ridingSidingId = 0;
 		ridingVehicleId = 0;
+	}
+
+	/**
+	 * @return whether the driver-key hull boarding may mount the player right now —
+	 *         {@code false} for {@value #TOUCH_BOARD_COOLDOWN_MILLIS} ms after a dismount
+	 */
+	public static boolean canBoardByTouch() {
+		return System.currentTimeMillis() >= touchBoardCooldownUntilMillis;
 	}
 
 	public static void movePlayer(
@@ -194,10 +213,7 @@ public class VehicleRidingMovement {
 				// If the player is currently standing on a gangway, ridingVehicleX and Z will indicate percentages along the gangway (rather than a relative coordinate inside the vehicle car)
 				if (thisCarGangwayMovementPositions1 == null || previousCarGangwayMovementPositions == null) {
 					// Dismount player
-					sendUpdate(true);
-					ridingDepotId = 0;
-					ridingSidingId = 0;
-					ridingVehicleId = 0;
+					stopRiding();
 				} else {
 					if (ridingVehicleZ + movementZ > 1) {
 						// If player has left the gangway (in the +Z direction), convert back to non-gangway positioning for ridingVehicleX and Z
@@ -265,10 +281,7 @@ public class VehicleRidingMovement {
 
 					if (offsets.isEmpty()) {
 						// Player is not standing on any floor, dismount player
-						sendUpdate(true);
-						ridingDepotId = 0;
-						ridingSidingId = 0;
-						ridingVehicleId = 0;
+						stopRiding();
 					} else {
 						// Find the highest amounts to clamp the player movement in both the X and Z direction and apply the clamps
 						double clampX = 0;

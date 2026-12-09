@@ -122,8 +122,16 @@ public abstract class ModelLoaderBase {
 			final Object2ObjectOpenHashMap<PartCondition, ObjectArrayList<ModelDisplayPart>> displays = new Object2ObjectOpenHashMap<>();
 			final ObjectArrayList<AABB> floors = new ObjectArrayList<>();
 			final ObjectArrayList<AABB> doorways = new ObjectArrayList<>();
-			modelProperties.iterateParts(modelPropertiesPart -> modelPropertiesPart.writeCache(nameToNewOptimizedModelGroup, nameToRawModelDisplayParts, positionDefinitions, rawModels, rawDoorModelDetailsList, displays, floors, doorways, modelProperties.getModelYOffset()));
-			builtModel1 = new BuiltVehicleModelHolder(modelProperties, get(rawModels), rawDoorModelDetailsList, drawMode, displays, floors, doorways);
+			final ObjectArrayList<AABB> weatherCoverBoxes = new ObjectArrayList<>();
+			// Car-space bounds of every part's geometry at every placement — the collision hull
+			// the vehicle renderer fits to the car body (see RenderVehicles#registerCarCollisionBoxes).
+			final double[] bodyBounds = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
+			modelProperties.iterateParts(modelPropertiesPart -> {
+				modelPropertiesPart.writeCache(nameToNewOptimizedModelGroup, nameToRawModelDisplayParts, positionDefinitions, rawModels, rawDoorModelDetailsList, displays, floors, doorways, weatherCoverBoxes, modelProperties.getModelYOffset());
+				modelPropertiesPart.extendCarBounds(nameToNewOptimizedModelGroup, positionDefinitions, modelProperties.getModelYOffset(), bodyBounds);
+			});
+			final boolean hasBodyBounds = bodyBounds[0] <= bodyBounds[3] && bodyBounds[1] <= bodyBounds[4] && bodyBounds[2] <= bodyBounds[5];
+			builtModel1 = new BuiltVehicleModelHolder(modelProperties, get(rawModels), rawDoorModelDetailsList, drawMode, displays, floors, doorways, weatherCoverBoxes, hasBodyBounds ? new AABB(bodyBounds[0], bodyBounds[1], bodyBounds[2], bodyBounds[3], bodyBounds[4], bodyBounds[5]) : null);
 		}
 		return builtModel1;
 	}
