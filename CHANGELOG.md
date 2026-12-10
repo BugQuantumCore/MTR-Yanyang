@@ -2,7 +2,9 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
-## 未发布（基于 yanyang.22）
+## 未发布（基于 yanyang.23）
+
+## 4.1.0-beta-2.yanyang.23 (2026-12-10)
 
 - **指示牌「出口」重复显示修复（上游 issue #1492）**：车站出口按「标识 + 子编号」聚合——标识为单个字母（如 `A`）的出口本身就是聚合项，此前它既作为「父出口」又被原样列出：指示牌编辑列表与指示牌本身都显示两遍同一个出口，且编辑目的地后聚合贴片仍显示旧文本。`SignResource#getStationExits` 现在每个标识只生成一个聚合项（始终为副本，不再往车站的实时出口对象上逐帧累加目的地），子出口（`A1`）单独列出并仍计入聚合项。
 - **站名牌 / PIDS / 路线图动态贴图在数据刷新后不更新或空白的修复**：`DynamicTextureCache` 以「资源纪元」丢弃过期的生成结果，但过期早退路径（任务开跑前、栅格化期间、排队登记时发生 `refresh()`）没有释放该键的「生成中」标记，这个键从此被永久视为生成中——已存在的贴图一直停留在刷新前的旧内容（例如车站改名后站名牌不更新），尚未生成过的贴图则一直返回透明占位。现所有过期/失败路径都经渲染线程释放标记（仅当没有更新的请求接管该键），并恢复上游语义：一次刷新只调度一次重生成，失败不再逐帧重试。
@@ -11,6 +13,10 @@ Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previousl
 - **同步上游官方仓库自本 fork 创建以来的更新——`rain-cover` 分支的车辆遮雨罩（`WEATHER_COVER` 部件类型）**：上游 `stonecutter` 线（本分支的基线 `f05d99ef`）自 2026-07 起没有新提交；官方仓库 2026-12 在 `rain-cover` 分支合并了 PR #1441（车辆遮雨罩）。已移植：`PartType#WEATHER_COVER` 与 `ModelPropertiesPart` 的收集、`VehicleResourceCache#weatherCoverBoxes`、客户端 `VehicleWeatherCover`（按 tick 缓存车厢位姿，不可变快照供任意线程读取）、刷子手持时的遮雨罩可视化（`RenderVehicleHelper#renderWeatherCover` / `#isBelowWeatherCover`）、Resource Pack Creator 的部件类型选项，以及上游为 155 个内置车辆属性文件新增的遮雨罩部件（逐文件与上游基线比对后原样移植）。原版 mixin 没有照搬：上游重定向的是渲染器内部调用（1.21.1 与 1.21.4 形状不同——1.21.4 把天气渲染移进了 `WeatherEffectRenderer` 并给降水查询加了海平面参数），本移植改为在两条版本线共用的唯一漏斗 `Biome#getPrecipitationAt` 上注入（按 Stonecutter 版本切换描述符，已对照 1.21.1 / 1.21.4 的反编译源码确认）：遮雨罩下返回 `NONE`，雨幕、溅落粒子、雨声以及 `Level#isRainingAt` / `Entity#isInRain` 一并生效。专用服务器不加载该客户端 mixin 配置；单人游戏的内置服务器共享同一快照（罩下即无雨，语义一致）。
 - **轨道贴图斜向拉伸 / 白色三角面修复**：`BakedRailRenderer.Recorder` 在 `addVertex` 时就写入了当时的颜色/UV/光照快照，而 `VertexConsumer` 的契约是「先 `addVertex` 开始顶点，随后 `setColor`/`setUv`/`setLight`/`setNormal` 设置该顶点」。结果每个记录顶点都携带了**前一个顶点**的属性，最后一个顶点的属性从未写入：重放到 VBO 后整条轨道的纹理采样整体偏移一个顶点，表现为枕木木纹斜向剪切、段间伸出白色/浅色拉伸面；光照与法线同样错位。现改为提交式记录（`addVertex` 先提交上一顶点，属性设置写入当前顶点，`replay` 前 `commit` 收尾），并在统计顶点数前对所有记录器 `finish()`，使顶点上限核算也包含末顶点。这是 yanyang.22 引入烘焙后的纯 OpenGL 回归。
 - **APG 底部门裙（中部小斜面）贴图错误修复**：`MODEL_APG_BOTTOM` 的第三块 cube 是一个绕 X 轴 −45°、16×2×1 的底部门裙，其 `texOffs(0, 0)` 落在 `apg_door_bottom_{left,right}.png` 的 (0,0)–(17,3) 逻辑区域——该区域在两张贴图中均为 `alpha=0` 的透明留白（门体玻璃区），因此门裙以透明/灰色楔形从门体伸出。贴图底部有效灰带仅约 0.75 个逻辑单位高，无法容纳 2 单位高的门裙，故移除这块无可见纹理的辅助几何而非做越界 UV 重映射。
+
+本地完成 Java 语法与 Stonecutter 1.21.1 / 1.21.4 双目标预处理校验、全部改动 JSON 的解析校验与 155 个车辆属性文件与上游基线的逐字节比对；四目标模组构建、七平台原生库、TSC Gradle 测试与其余 ctest 由 GitHub Actions 验证。指示牌出口、动态贴图刷新、碰撞箱贴合、接触上车与遮雨罩的运行时表现未在游戏内实测，结论基于代码路径推断（出口聚合对照上游 issue #1492 复现步骤，遮雨罩 mixin 的目标方法签名对照 1.21.1 / 1.21.4 反编译源码逐一确认）。
+
+本版所有性能相关结论均为渲染代码路径与调用次数推断，未进行实机帧时间基准测试。
 
 ## 4.1.0-beta-2.yanyang.22 (2026-12-05)
 
