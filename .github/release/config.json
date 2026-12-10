@@ -1,8 +1,8 @@
 {
-  "run_id": "47529488372",
-  "source_sha": "cf8d8c2f3a75571f4fe99a003cf5c72f80d05692",
-  "tag": "4.1.0-beta-2.yanyang.22",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.22 — 纯 OpenGL 帧率回归修复",
+  "run_id": "48566754887",
+  "source_sha": "c4555ed97e56fa63db02b142e4fb57e576e9ce2e",
+  "tag": "4.1.0-beta-2.yanyang.23",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.23 — 指示牌与贴图修复、碰撞箱贴合车体、遮雨罩上游同步",
   "notes_file": "notes.md",
   "prerelease": false
 }

@@ -1,7 +1,7 @@
-# MTR-Yanyang 4.1.0-beta-2.yanyang.22
+# MTR-Yanyang 4.1.0-beta-2.yanyang.23
 
-修复纯 OpenGL（含 Sodium / Iris）下相对原版 4.1.0-beta-2 的帧率回归：轨道静态几何改为按区域合并的共享 VBO，绘制与状态切换次数回到原版同阶。
+修复指示牌「出口」重复显示（上游 issue #1492）、站名牌 / PIDS / 路线图动态贴图在数据刷新后不更新或空白，以及 yanyang.22 轨道烘焙引入的贴图斜向拉伸与 APG 底部门裙贴图错误。
 
-另含烘焙预算与一致性、Radiance 逐段光照、C++ 构建与 TSC 数值边界修复。详见 CHANGELOG.md。
+列车碰撞箱改为按模型几何贴合车体（不再是按地板外推的估算壳体），持可上车司机钥匙接触静止列车即可上车；同步上游官方仓库的车辆遮雨罩（WEATHER_COVER 部件类型，罩下无雨、无溅落、无雨声）。详见 CHANGELOG.md。
 
 macOS arm64 交叉编译平台的 ctest 不在 CI 运行。
