@@ -95,6 +95,7 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 		resourceWrapper = null;
 		MODELS.clear();
 		TEXTURES.clear();
+		UPLOADED_TEXTURE_NAMES.clear();
 
 		try {
 			Files.deleteIfExists(getBackupFile());

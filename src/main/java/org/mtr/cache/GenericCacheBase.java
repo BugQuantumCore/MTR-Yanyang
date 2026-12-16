@@ -60,6 +60,18 @@ public abstract class GenericCacheBase<T, U, V> {
 
         protected abstract void remove(V map, U key);
 
+        /**
+         * Drops every entry, including those still being fetched. Called when the data the
+         * cache was built from is gone (world unload, dimension change): without it the
+         * entries kept the previous world's {@code Station}/{@code Platform} objects and
+         * served them to signs at the same coordinates for up to the timeout.
+         */
+        public final void clear() {
+                clear(data);
+        }
+
+        protected abstract void clear(V map);
+
         protected static class DataHolder<T> {
 
                 long timeout;

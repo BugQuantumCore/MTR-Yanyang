@@ -26,7 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,7 +34,6 @@ namespace wrobj {
 namespace {
 
 constexpr const char* kReplacementChar = "\xEF\xBF\xBD"; // U+FFFD in UTF-8
-constexpr const char* kWhitespace = " \t\n\r\f";
 
 // ---------------------------------------------------------------------------
 // Character decoding
@@ -42,33 +41,38 @@ constexpr const char* kWhitespace = " \t\n\r\f";
 
 /// Decode as StandardCharsets.US_ASCII: every byte with the high bit set becomes
 /// U+FFFD, everything else is passed through.
-std::string decodeAscii(const std::string& bytes) {
-    bool needsExpansion = false;
-    for (const unsigned char value : bytes) {
-        if (value >= 0x80) {
-            needsExpansion = true;
-            break;
-        }
+///
+/// Returns a view of `bytes` itself when no byte needs expanding, which is the
+/// common case for an OBJ: the document is then never copied. Only a document
+/// with high bytes is materialised in `storage`, and the view aliases that.
+std::string_view decodeAscii(std::string_view bytes, std::string& storage) {
+    size_t index = 0;
+    while (index < bytes.size() && static_cast<unsigned char>(bytes[index]) < 0x80) {
+        index++;
     }
-    if (!needsExpansion) {
+    if (index == bytes.size()) {
         return bytes;
     }
 
-    std::string out;
-    out.reserve(bytes.size() + 16);
+    storage.clear();
+    storage.reserve(bytes.size() + 16);
     for (const unsigned char value : bytes) {
         if (value >= 0x80) {
-            out += kReplacementChar;
+            storage += kReplacementChar;
         } else {
-            out.push_back(static_cast<char>(value));
+            storage.push_back(static_cast<char>(value));
         }
     }
-    return out;
+    return storage;
 }
 
 // ---------------------------------------------------------------------------
 // Text helpers
 // ---------------------------------------------------------------------------
+
+inline bool isAsciiDelimiter(char value) {
+    return value == ' ' || value == '\t' || value == '\n' || value == '\r' || value == '\f';
+}
 
 /// Java String.trim(): strips characters <= U+0020 from both ends.
 std::string_view trim(std::string_view text) {
@@ -83,37 +87,23 @@ std::string_view trim(std::string_view text) {
     return text.substr(begin, end - begin);
 }
 
-bool isDelimiter(char value) {
-    return value == ' ' || value == '\t' || value == '\n' || value == '\r' || value == '\f';
-}
-
 /// Split on whitespace exactly like StringTokenizer with no delimiters returned.
 void splitTokens(std::string_view text, std::vector<std::string_view>& out) {
     out.clear();
     size_t index = 0;
     while (index < text.size()) {
-        while (index < text.size() && isDelimiter(text[index])) {
+        while (index < text.size() && isAsciiDelimiter(text[index])) {
             index++;
         }
         if (index >= text.size()) {
             break;
         }
         const size_t start = index;
-        while (index < text.size() && !isDelimiter(text[index])) {
+        while (index < text.size() && !isAsciiDelimiter(text[index])) {
             index++;
         }
         out.emplace_back(text.substr(start, index - start));
     }
-}
-
-std::string toLowerAscii(std::string_view text) {
-    std::string out(text);
-    for (char& value : out) {
-        if (value >= 'A' && value <= 'Z') {
-            value = static_cast<char>(value - 'A' + 'a');
-        }
-    }
-    return out;
 }
 
 bool equalsIgnoreCase(std::string_view left, std::string_view right) {
@@ -133,6 +123,21 @@ bool equalsIgnoreCase(std::string_view left, std::string_view right) {
             return false;
         }
     }
+    return true;
+}
+
+/// strtof over a token too long for parseJavaFloat's stack buffer: the
+/// conversion is identical, only the storage is a std::string again. Cold and
+/// out of line so the hot per-component path stays small (no real-world
+/// component reaches it: the stack buffer holds 63 characters).
+[[gnu::cold]] bool parseJavaFloatLongToken(std::string_view token, float& out) {
+    const std::string owned(token);
+    char* parseEnd = nullptr;
+    const float parsed = std::strtof(owned.c_str(), &parseEnd);
+    if (parseEnd != owned.c_str() + owned.size()) {
+        return false;
+    }
+    out = parsed;
     return true;
 }
 
@@ -204,92 +209,209 @@ bool parseJavaFloat(std::string_view token, float& out) {
         return false;
     }
 
-    const std::string owned(token);
+    // strtof is kept as the conversion: the goldens were generated against
+    // its results and `std::from_chars` is NOT assumed to agree on every edge
+    // (very long digit strings, the subnormal range and exponent clamping
+    // are exactly the kind of detail that differs between correctly-rounded
+    // implementations and libc versions). What changes is only the storage:
+    // the token is already known to be sign/digits/dot/exponent/f, so it goes
+    // into a stack buffer instead of a std::string, which removes one heap
+    // allocation per component — the dominant cost of a `v` line. The buffer
+    // is NUL-terminated at the token's end exactly like c_str() was; a token
+    // that itself contains a NUL stops strtof at the same place in both
+    // versions and the component is rejected either way.
+    char buffer[64];
+    if (token.size() >= sizeof(buffer)) {
+        // Absurdly long component (hundreds of digits): same conversion, heap.
+        return parseJavaFloatLongToken(token, out);
+    }
+    std::memcpy(buffer, token.data(), token.size());
+    buffer[token.size()] = '\0';
     char* parseEnd = nullptr;
-    const float parsed = std::strtof(owned.c_str(), &parseEnd);
-    if (parseEnd != owned.c_str() + owned.size()) {
+    const float parsed = std::strtof(buffer, &parseEnd);
+    if (parseEnd != buffer + token.size()) {
         return false;
     }
     out = parsed;
     return true;
 }
 
-bool parseIntToken(std::string_view token, int32_t& out) {
-    if (token.empty()) {
-        return false;
-    }
-    const std::string owned(token);
-    char* parseEnd = nullptr;
-    const long parsed = std::strtol(owned.c_str(), &parseEnd, 10);
-    if (parseEnd != owned.c_str() + owned.size()) {
-        return false;
-    }
-    out = static_cast<int32_t>(parsed);
-    return true;
-}
+/// BufferedReader.readLine() over a text that is already in memory: a line
+/// ends at '\n', '\r' or "\r\n", and an unpaired '\r' also terminates, which
+/// is what Java does.
+///
+/// Lines are handed out one at a time as views into the text. The previous
+/// implementation materialised every line into a vector first, which cost a
+/// counting pass to size that vector, a second pass to fill it and 16 bytes of
+/// peak memory per line (1.6 MB for a 100k-line OBJ) without any random
+/// access that would have justified it: both readers consume the lines
+/// strictly in order.
+class LineReader {
+public:
+    explicit LineReader(std::string_view text) : text_(text) {}
 
-/// Emulate BufferedReader.readLine(): a line ends at '\n', '\r' or "\r\n".
-/// Unpaired '\r' also terminates, which is what Java does.
-void splitLines(const std::string& text, std::vector<std::string_view>& out) {
-    out.clear();
-    size_t index = 0;
-    while (index < text.size()) {
-        const size_t start = index;
-        while (index < text.size() && text[index] != '\n' && text[index] != '\r') {
-            index++;
+    /// False at the end of the text; otherwise `line` is the next line without
+    /// its terminator. Nothing is consumed by a false return.
+    bool next(std::string_view& line) {
+        if (position_ >= text_.size()) {
+            return false;
         }
-        out.emplace_back(text.data() + start, index - start);
-        if (index < text.size()) {
-            if (text[index] == '\r' && index + 1 < text.size() && text[index + 1] == '\n') {
-                index += 2;
+        const size_t start = position_;
+        while (position_ < text_.size() && text_[position_] != '\n' && text_[position_] != '\r') {
+            position_++;
+        }
+        line = text_.substr(start, position_ - start);
+        if (position_ < text_.size()) {
+            if (text_[position_] == '\r' && position_ + 1 < text_.size() && text_[position_ + 1] == '\n') {
+                position_ += 2;
             } else {
-                index++;
+                position_++;
+            }
+        }
+        return true;
+    }
+
+private:
+    std::string_view text_;
+    size_t position_ = 0;
+};
+
+/// Upper bounds for the v / vt / vn / f arrays of a document.
+struct StatementCounts {
+    size_t vertices = 0;
+    size_t texCoords = 0;
+    size_t normals = 0;
+    size_t faces = 0;
+};
+
+/// Count the lines whose first token is `v`, `vt`, `vn` or `f` (in any case),
+/// so parseObj can allocate its four arrays once instead of growing each about
+/// 17 times over a 100k-statement document and copying its whole contents on
+/// every step.
+///
+/// Only the line starts are examined; the body of a line is skipped with the
+/// terminator scan the reader does, so the pass touches each byte exactly once
+/// and does nothing else. A statement is classified the way the main loop
+/// classifies its first token (after Java trim, whose leading rule — every
+/// character <= U+0020 — is applied here too), which makes every count an
+/// upper bound of the statements that survive: a line that fails to parse
+/// aborts the whole read anyway, and a continuation line that itself starts
+/// with `v` or `f` is counted although the splice merges it into the previous
+/// statement. An upper bound is all reserve() needs.
+StatementCounts countStatements(std::string_view text) {
+    StatementCounts counts;
+    // The character at `index`, or '\0' at the end of the text or of a line.
+    // An embedded NUL in the middle of a token is not a delimiter in Java (trim
+    // strips it at the ends only), so reading it as "line end" can only ever
+    // over-count a statement whose first token would have been `v\0` and
+    // therefore not `v`.
+    const auto at = [text](size_t index) {
+        if (index >= text.size() || text[index] == '\n' || text[index] == '\r') {
+            return '\0';
+        }
+        return text[index];
+    };
+    const auto tokenEnd = [&at](size_t index) {
+        const char value = at(index);
+        return value == '\0' || isAsciiDelimiter(value);
+    };
+
+    // A document without any '\r' (the common case: LF line endings) has one
+    // terminator, so its line ends are found with memchr, which the libc
+    // vectorises; the byte loop below is only for documents that mix CR.
+    const char* const begin = text.data();
+    const size_t size = text.size();
+    const bool hasCarriageReturn = size != 0 && std::memchr(begin, '\r', size) != nullptr;
+
+    size_t position = 0;
+    while (position < size) {
+        size_t start = position;
+        while (start < size && static_cast<unsigned char>(text[start]) <= 0x20
+                && text[start] != '\n' && text[start] != '\r') {
+            start++;
+        }
+        const char first = at(start);
+        const char second = at(start + 1);
+        if (first == 'v' || first == 'V') {
+            if (tokenEnd(start + 1)) {
+                counts.vertices++;
+            } else if ((second == 't' || second == 'T') && tokenEnd(start + 2)) {
+                counts.texCoords++;
+            } else if ((second == 'n' || second == 'N') && tokenEnd(start + 2)) {
+                counts.normals++;
+            }
+        } else if ((first == 'f' || first == 'F') && tokenEnd(start + 1)) {
+            counts.faces++;
+        }
+
+        // Skip the rest of the line, terminator included.
+        if (!hasCarriageReturn) {
+            const void* lineEnd = std::memchr(begin + position, '\n', size - position);
+            position = lineEnd == nullptr
+                    ? size
+                    : static_cast<size_t>(static_cast<const char*>(lineEnd) - begin) + 1;
+            continue;
+        }
+        while (position < size && text[position] != '\n' && text[position] != '\r') {
+            position++;
+        }
+        if (position < size) {
+            if (text[position] == '\r' && position + 1 < size && text[position + 1] == '\n') {
+                position += 2;
+            } else {
+                position++;
             }
         }
     }
+    return counts;
 }
 
 /// ObjReader's backslash splice: trim, and while it ends with '\', drop two
 /// characters and append the next raw line separated by a space.
-std::string spliceLines(const std::vector<std::string_view>& lines, size_t& cursor) {
-    if (cursor >= lines.size()) {
-        return std::string();
+///
+/// `raw` is the line the caller already read from `lines` (the loop needs the
+/// reader's own end-of-text signal, which an empty line would hide). The
+/// common case (a line that does not end in a backslash) is returned as a
+/// view of the line itself, so a document without continuations never copies
+/// a single line. A spliced statement is assembled in `storage`, and the
+/// returned view aliases it until the next call.
+std::string_view spliceLines(LineReader& lines, std::string_view raw, std::string& storage) {
+    const std::string_view line(trim(raw));
+    if (line.empty() || line.back() != '\\' || line.size() < 2) {
+        return line;
     }
-    std::string line(trim(lines[cursor]));
-    cursor++;
-    while (!line.empty() && line.back() == '\\' && line.size() >= 2) {
-        line.resize(line.size() - 2);
-        if (cursor >= lines.size()) {
+    storage.assign(line);
+    while (!storage.empty() && storage.back() == '\\' && storage.size() >= 2) {
+        storage.resize(storage.size() - 2);
+        if (!lines.next(raw)) {
             break;
         }
-        line += ' ';
-        line += std::string(lines[cursor]);
-        cursor++;
+        storage += ' ';
+        storage += raw;
     }
-    return line;
+    return storage;
 }
 
 /// MtlReader has a subtly different splice: it keeps the raw (already trimmed)
-/// string and, after joining, trims the whole result again.
-std::string spliceMtlLines(const std::vector<std::string_view>& lines, size_t& cursor, bool& finished) {
+/// string and, after joining, trims the whole result again. A continuation that
+/// runs past the end of the text ends the document (`finished`).
+std::string_view spliceMtlLines(LineReader& lines, std::string_view raw, bool& finished, std::string& storage) {
     finished = false;
-    if (cursor >= lines.size()) {
-        finished = true;
-        return std::string();
+    const std::string_view line(trim(raw));
+    if (line.empty() || line.back() != '\\' || line.size() < 2) {
+        return line;
     }
-    std::string line(trim(lines[cursor]));
-    cursor++;
-    while (!line.empty() && line.back() == '\\' && line.size() >= 2) {
-        line.resize(line.size() - 2);
-        if (cursor >= lines.size()) {
+    storage.assign(line);
+    while (!storage.empty() && storage.back() == '\\' && storage.size() >= 2) {
+        storage.resize(storage.size() - 2);
+        if (!lines.next(raw)) {
             finished = true;
-            return line;
+            return storage;
         }
-        line += ' ';
-        line += std::string(lines[cursor]);
-        cursor++;
+        storage += ' ';
+        storage += raw;
     }
-    return line;
+    return storage;
 }
 
 // ---------------------------------------------------------------------------
@@ -438,12 +560,21 @@ int32_t ObjDocument::findMaterialGroup(const std::string& name) const {
 // OBJ parsing
 // ---------------------------------------------------------------------------
 
-bool parseObj(const std::string& content, ObjDocument& out) {
+bool parseObj(std::string_view content, ObjDocument& out) {
     out = ObjDocument();
-    const std::string decoded = decodeAscii(content);
+    // Pure-ASCII documents (the overwhelmingly common case) are parsed in
+    // place: decodeAscii returns a view of the content and nothing is copied.
+    std::string decodedStorage;
+    const std::string_view decoded = decodeAscii(content, decodedStorage);
 
-    std::vector<std::string_view> lines;
-    splitLines(decoded, lines);
+    // One pass over the line starts sizes the v/vt/vn/f arrays once (upper
+    // bounds, see countStatements). Without it a 100k-statement OBJ reallocates
+    // each array ~17 times, copying its whole contents every time.
+    const StatementCounts counts = countStatements(decoded);
+    out.vertices.reserve(counts.vertices);
+    out.texCoords.reserve(counts.texCoords);
+    out.normals.reserve(counts.normals);
+    out.faces.reserve(counts.faces);
 
     // DefaultObj's constructor installs a "default" group before parsing starts,
     // so a file with no `g` statement still yields one group named "default".
@@ -455,15 +586,35 @@ bool parseObj(const std::string& content, ObjDocument& out) {
     // buffer is reused for the next statement, and DefaultObj keeps the names for
     // the lifetime of the document.
     std::vector<std::string> activeGroupNames{"default"};
+    // The ObjGroup slot of every active group name, resolved the first time a
+    // face needs it. Groups are only ever appended, so a resolved slot stays
+    // valid until the next `g`/`o` statement rebuilds the name list. This
+    // replaces a linear findGroup() scan over all groups for every face.
+    std::vector<int32_t> activeGroupIndices(1, 0);
     std::string activeMaterialGroupName;
+    // The materialGroups slot of activeMaterialGroupName (-1 = not resolved
+    // yet). The same argument as above makes it stable while the name holds.
+    int32_t activeMaterialIndex = -1;
+    bool activeMaterialIndexValid = false;
     std::string groupingKeyword;
     bool groupingKeywordSet = false;
 
+    LineReader lines(decoded);
     std::vector<std::string_view> tokens;
-    size_t cursor = 0;
+    tokens.reserve(8);
+    std::vector<std::string_view> names;
+    std::string_view raw;
+    // Scratch for the per-face index lists: reused across faces so the three
+    // vectors never reallocate after the first few faces (the face keeps a
+    // copy of exactly its own size).
+    std::vector<int32_t> vertexIndices;
+    std::vector<int32_t> texCoordIndices;
+    std::vector<int32_t> normalIndices;
+    std::string lineStorage;
 
-    while (cursor < lines.size()) {
-        const std::string line = spliceLines(lines, cursor);
+    while (lines.next(raw)) {
+        // A view into the line unless it is a backslash splice (see spliceLines).
+        const std::string_view line = spliceLines(lines, raw, lineStorage);
         const std::string_view trimmedLine = trim(line);
         if (trimmedLine.empty()) {
             continue;
@@ -474,83 +625,104 @@ bool parseObj(const std::string& content, ObjDocument& out) {
             continue;
         }
 
-        const std::string identifier = toLowerAscii(tokens[0]);
-
-        if (identifier == "v" || identifier == "vt" || identifier == "vn") {
-            OptionalFloats values;
-            readOptionalFloats(tokens, 1, values);
-            if (values.count() == 0) {
-                // Utils.readFloatTuple throws on a malformed component, and
-                // ObjReader propagates it, aborting the whole read.
-                return false;
-            }
-            if (identifier == "v") {
-                out.vertices.push_back(Vec3f(values.value[0], values.value[1], values.value[2]));
-                // A face may reference this vertex before the counter advances,
-                // exactly like ObjReader's vertexCounter.
-            } else if (identifier == "vt") {
-                out.texCoords.push_back(Vec3f(values.value[0], values.value[1], values.value[2]));
-            } else {
-                out.normals.push_back(Vec3f(values.value[0], values.value[1], values.value[2]));
-            }
-            continue;
-        }
-
-        if (identifier == "mtllib") {
-            // ObjReader keeps only the last `mtllib` name and only ever one of
-            // them. The caller resolves the MTL content, so this statement is
-            // recorded as "seen" and otherwise ignored.
-            out.hasMtlLib = true;
-            continue;
-        }
-
-        if (identifier == "usemtl") {
-            const size_t offset = std::min<size_t>(6, line.size());
-            const std::string name(trim(std::string_view(line).substr(offset)));
-            if (!name.empty()) {
-                activeMaterialGroupName = name;
-            }
-            continue;
-        }
-
-        if (identifier == "g" || identifier == "o") {
-            // ObjReader tracks one "groupOrObject" keyword: a different keyword
-            // is ignored until it appears again.
-            if (groupingKeywordSet && groupingKeyword != identifier) {
-                continue;
-            }
-            groupingKeyword = identifier;
-            groupingKeywordSet = true;
-            const size_t offset = std::min<size_t>(1, line.size());
-            const std::string_view remainder = trim(std::string_view(line).substr(offset));
-            std::vector<std::string_view> names;
-            splitTokens(remainder, names);
-            activeGroupNames.clear();
-            if (names.empty()) {
-                // DefaultObj.setActiveGroupNames replaces an empty name list with
-                // the "default" group.
-                activeGroupNames.emplace_back("default");
-            } else {
-                for (const std::string_view name : names) {
-                    activeGroupNames.emplace_back(name);
+        // Dispatch on the first character, ASCII-folded with | 0x20: for the
+        // six letters below that is exact (no other byte maps onto a letter),
+        // and the full case-insensitive comparison then decides the match the
+        // way the old lowercased-string comparisons did. The statement types
+        // are mutually exclusive, so the order of the tests is free; the
+        // vertices and faces go first and a comment line (`#`) or any unknown
+        // keyword leaves the switch without a single string comparison.
+        const std::string_view identifier = tokens[0];
+        const char first = identifier.empty()
+                ? '\0'
+                : static_cast<char>(static_cast<unsigned char>(identifier[0]) | 0x20);
+        switch (first) {
+            case 'v':
+                if (equalsIgnoreCase(identifier, "v") || equalsIgnoreCase(identifier, "vt")
+                        || equalsIgnoreCase(identifier, "vn")) {
+                    OptionalFloats values;
+                    readOptionalFloats(tokens, 1, values);
+                    if (values.count() == 0) {
+                        // Utils.readFloatTuple throws on a malformed component, and
+                        // ObjReader propagates it, aborting the whole read.
+                        return false;
+                    }
+                    // identifier is one of v / vt / vn (any case); its second
+                    // character tells them apart.
+                    if (identifier.size() == 1) {
+                        out.vertices.push_back(Vec3f(values.value[0], values.value[1], values.value[2]));
+                        // A face may reference this vertex before the counter advances,
+                        // exactly like ObjReader's vertexCounter.
+                    } else if (identifier[1] == 't' || identifier[1] == 'T') {
+                        out.texCoords.push_back(Vec3f(values.value[0], values.value[1], values.value[2]));
+                    } else {
+                        out.normals.push_back(Vec3f(values.value[0], values.value[1], values.value[2]));
+                    }
                 }
-            }
-            continue;
-        }
-
-        if (identifier != "f") {
-            continue;
+                continue;
+            case 'm':
+                if (equalsIgnoreCase(identifier, "mtllib")) {
+                    // ObjReader keeps only the last `mtllib` name and only ever one of
+                    // them. The caller resolves the MTL content, so this statement is
+                    // recorded as "seen" and otherwise ignored.
+                    out.hasMtlLib = true;
+                }
+                continue;
+            case 'u':
+                if (equalsIgnoreCase(identifier, "usemtl")) {
+                    const size_t offset = std::min<size_t>(6, line.size());
+                    const std::string_view name = trim(line.substr(offset));
+                    if (!name.empty()) {
+                        activeMaterialGroupName.assign(name);
+                        activeMaterialIndexValid = false;
+                    }
+                }
+                continue;
+            case 'g':
+            case 'o':
+                if (equalsIgnoreCase(identifier, "g") || equalsIgnoreCase(identifier, "o")) {
+                    // ObjReader tracks one "groupOrObject" keyword: a different keyword
+                    // is ignored until it appears again.
+                    if (groupingKeywordSet && !equalsIgnoreCase(groupingKeyword, identifier)) {
+                        continue;
+                    }
+                    groupingKeyword.assign(identifier);
+                    groupingKeywordSet = true;
+                    const size_t offset = std::min<size_t>(1, line.size());
+                    const std::string_view remainder = trim(line.substr(offset));
+                    splitTokens(remainder, names);
+                    activeGroupNames.clear();
+                    if (names.empty()) {
+                        // DefaultObj.setActiveGroupNames replaces an empty name list with
+                        // the "default" group.
+                        activeGroupNames.emplace_back("default");
+                    } else {
+                        for (const std::string_view name : names) {
+                            activeGroupNames.emplace_back(name);
+                        }
+                    }
+                    activeGroupIndices.assign(activeGroupNames.size(), -1);
+                }
+                continue;
+            case 'f':
+                // The only statement that falls through to the face parser.
+                if (!equalsIgnoreCase(identifier, "f")) {
+                    continue;
+                }
+                break;
+            default:
+                continue;
         }
 
         // --- ObjFaceParser: strict index syntax on the raw (untrimmed) line ---
-        std::vector<int32_t> vertexIndices;
-        std::vector<int32_t> texCoordIndices;
-        std::vector<int32_t> normalIndices;
+        vertexIndices.clear();
+        texCoordIndices.clear();
+        normalIndices.clear();
         bool foundTexCoords = false;
         bool foundNormals = false;
 
         {
-            const char* data = line.c_str();
+            const char* data = line.data();
             size_t length = line.size();
             size_t index = 0;
             auto skipSpaces = [&]() {
@@ -691,35 +863,44 @@ bool parseObj(const std::string& content, ObjDocument& out) {
         // but stays empty unless a `usemtl default` statement names it, because
         // activeMaterialGroup stays null until the first usemtl.
         if (!activeMaterialGroupName.empty()) {
-            int32_t materialIndex = out.findMaterialGroup(activeMaterialGroupName);
-            if (materialIndex < 0) {
-                out.materialGroups.push_back(ObjGroup{activeMaterialGroupName, {}});
-                materialIndex = static_cast<int32_t>(out.materialGroups.size()) - 1;
+            if (!activeMaterialIndexValid) {
+                int32_t materialIndex = out.findMaterialGroup(activeMaterialGroupName);
+                if (materialIndex < 0) {
+                    out.materialGroups.push_back(ObjGroup{activeMaterialGroupName, {}});
+                    materialIndex = static_cast<int32_t>(out.materialGroups.size()) - 1;
+                }
+                activeMaterialIndex = materialIndex;
+                activeMaterialIndexValid = true;
             }
-            out.materialGroups[static_cast<size_t>(materialIndex)].faceIndices.push_back(
+            out.materialGroups[static_cast<size_t>(activeMaterialIndex)].faceIndices.push_back(
                     static_cast<int32_t>(faceIndex));
         }
 
         // DefaultObj.addFace also assigns the face to every active group, creating
         // the group objects on first use.
-        for (const std::string& name : activeGroupNames) {
-            int32_t groupIndex = out.findGroup(name);
+        for (size_t k = 0; k < activeGroupNames.size(); k++) {
+            int32_t groupIndex = activeGroupIndices[k];
             if (groupIndex < 0) {
-                out.groups.push_back(ObjGroup{name, {}});
-                groupIndex = static_cast<int32_t>(out.groups.size()) - 1;
-                out.groupCreatedAtFace.push_back(static_cast<int32_t>(faceIndex));
+                groupIndex = out.findGroup(activeGroupNames[k]);
+                if (groupIndex < 0) {
+                    out.groups.push_back(ObjGroup{activeGroupNames[k], {}});
+                    groupIndex = static_cast<int32_t>(out.groups.size()) - 1;
+                    out.groupCreatedAtFace.push_back(static_cast<int32_t>(faceIndex));
+                }
+                activeGroupIndices[k] = groupIndex;
             }
             out.groups[static_cast<size_t>(groupIndex)].faceIndices.push_back(static_cast<int32_t>(faceIndex));
         }
 
-        ParsedFace face;
-        face.v = std::move(vertexIndices);
-        face.vt = std::move(texCoordIndices);
-        face.vn = std::move(normalIndices);
-        // The material group stays with the face so that later stages can split
-        // by material exactly where the reference implementation does.
+        // The scratch lists are copied into the face at its exact size; the face
+        // owns its own arrays and the scratch keeps its capacity for the next
+        // face. The material group stays with the face so that later stages can
+        // split by material exactly where the reference implementation does.
+        ParsedFace& face = out.faces.emplace_back();
+        face.v.assign(vertexIndices.begin(), vertexIndices.end());
+        face.vt.assign(texCoordIndices.begin(), texCoordIndices.end());
+        face.vn.assign(normalIndices.begin(), normalIndices.end());
         face.materialKey = activeMaterialGroupName;
-        out.faces.push_back(std::move(face));
     }
 
     return true;
@@ -751,30 +932,32 @@ void applyTextureOptions(Mtl& mtl, const std::vector<std::string_view>& tokens, 
                 || equalsIgnoreCase(option, "-t")) {
             index += 3;
         } else {
-            mtl.mapKd = std::string(option);
+            mtl.mapKd.assign(option);
         }
     }
 }
 
 } // namespace
 
-bool parseMtl(const std::string& content, std::vector<Mtl>& out) {
+bool parseMtl(std::string_view content, std::vector<Mtl>& out) {
     out.clear();
 
     // MtlReader.read(InputStream) uses the platform default charset. On Windows
     // that is a code page, on Linux usually UTF-8; MTL files reference texture
     // paths, so a non-ASCII byte only ever affects a path that would not resolve
     // anyway. Bytes are passed through unchanged.
-    std::vector<std::string_view> lines;
-    splitLines(content, lines);
+    LineReader lines(content);
 
     std::vector<std::string_view> tokens;
-    size_t cursor = 0;
+    tokens.reserve(8);
+    std::string lineStorage;
+    std::string_view raw;
     size_t currentIndex = static_cast<size_t>(-1);
 
-    while (cursor < lines.size()) {
+    while (lines.next(raw)) {
         bool finished = false;
-        std::string line = spliceMtlLines(lines, cursor, finished);
+        // A view of the line unless a backslash splice had to be assembled.
+        const std::string_view line = spliceMtlLines(lines, raw, finished, lineStorage);
         if (finished) {
             break;
         }
@@ -784,9 +967,9 @@ bool parseMtl(const std::string& content, std::vector<Mtl>& out) {
         }
 
         if (trimmedLine.size() >= 6 && trimmedLine.substr(0, 6) == "newmtl") {
-            const std::string name(trim(trimmedLine.substr(6)));
+            const std::string_view name = trim(trimmedLine.substr(6));
             out.push_back(Mtl{});
-            out.back().name = name;
+            out.back().name.assign(name);
             currentIndex = out.size() - 1;
             continue;
         }

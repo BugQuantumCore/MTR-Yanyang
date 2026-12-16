@@ -668,6 +668,46 @@ public final class NativeRuntime {
                 return requestIds.incrementAndGet();
         }
 
+        /**
+         * Free the native meshes of specific models — resource-pack-creator preview
+         * vehicles that were replaced. Runs on the render thread (the only thread that
+         * touches the exchange); models the registry does not know are ignored.
+         */
+        public static void freeModels(Iterable<Integer> modelIds) {
+                final NativeRuntime runtime = instance;
+                if (runtime != null) {
+                        try {
+                                runtime.freeModelsImpl(modelIds);
+                        } catch (Throwable throwable) {
+                                MTR.LOGGER.error("[wrvk] model free failed", throwable);
+                        }
+                }
+        }
+
+        private synchronized void freeModelsImpl(Iterable<Integer> modelIds) {
+                final java.util.ArrayList<Integer> toFree = new java.util.ArrayList<>();
+                for (final Integer modelId : modelIds) {
+                        if (liveModels.remove(modelId)) {
+                                toFree.add(modelId);
+                        }
+                }
+                if (toFree.isEmpty()) {
+                        return;
+                }
+                final int requestId = nextRequestId();
+                final ByteBuffer body = ByteBuffer.allocate(8 + 4 * toFree.size()).order(ByteOrder.LITTLE_ENDIAN);
+                body.putInt(requestId);
+                body.putInt(toFree.size());
+                for (int i = 0; i < toFree.size(); i++) {
+                        body.putInt(toFree.get(i));
+                }
+                final byte[] bodyBytes = new byte[body.position()];
+                body.flip();
+                body.get(bodyBytes);
+                publish(ByteBuffer.allocate(4 + bodyBytes.length).order(ByteOrder.LITTLE_ENDIAN)
+                                .putInt(WrxRegion.MSG_FREE_MODELS).put(bodyBytes).array());
+        }
+
         synchronized void freeAllModels() {
                 if (liveModels.isEmpty()) {
                         return;

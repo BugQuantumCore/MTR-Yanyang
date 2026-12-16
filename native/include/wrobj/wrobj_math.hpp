@@ -23,6 +23,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace wrobj {
 
@@ -243,8 +244,26 @@ inline void add(Vec3f& v, const Vec3f& other) {
 
 /// Java's (byte) cast of a float: truncation toward zero, then wrap.
 /// The reference packs normals as (byte) (n * 127.0F).
+///
+/// A float-to-int conversion of NaN or of a value outside int32 range is
+/// undefined behaviour in C++, so it is spelled out: in range truncates, and
+/// everything else yields the 0x80000000 "integer indefinite" that the x86
+/// conversion produced before (and produces for every input, so every byte of
+/// every packed normal stays what it was — a NaN normal packs to 0, which also
+/// happens to be Java's `(byte) Float.NaN`). The narrow step to int8_t copies
+/// the low byte instead of converting, so no implementation-defined narrowing
+/// is involved.
 inline int8_t floatToByte(float value) {
-    return static_cast<int8_t>(static_cast<int32_t>(value));
+    int32_t bits;
+    if (value >= -2147483648.0F && value < 2147483648.0F) {
+        bits = static_cast<int32_t>(value);
+    } else {
+        bits = -2147483647 - 1; // 0x80000000
+    }
+    const uint8_t lowByte = static_cast<uint8_t>(static_cast<uint32_t>(bits));
+    int8_t result;
+    std::memcpy(&result, &lowByte, sizeof(result));
+    return result;
 }
 
 } // namespace wrobj

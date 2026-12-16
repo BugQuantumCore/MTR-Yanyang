@@ -7,6 +7,11 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectDoubleImmutablePair
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectImmutableList;
 import org.jspecify.annotations.Nullable;
 import org.mtr.model.BuiltVehicleModelHolder;
+import org.mtr.model.NewOptimizedModel;
+import org.mtr.nativeobj.NativeModel;
+import org.mtr.nativeobj.NativeRuntime;
+
+import java.util.function.Consumer;
 
 public final class VehicleResourceCache {
 
@@ -64,6 +69,30 @@ public final class VehicleResourceCache {
 			}
 		}
 		this.floorsWithNormalizedArea = new ObjectImmutableList<>(floorsWithNormalizedArea);
+	}
+
+	/**
+	 * Close every GL buffer (and its light variants) and free every native mesh this cache
+	 * holds. Render thread only. Called when the resource that owns these models is
+	 * discarded (resource-pack-creator preview refresh): until this existed the removed
+	 * vehicles' models stayed registered in the live-model registry with their VAO/VBO and
+	 * in the native pool until the next full resource reload.
+	 */
+	public void releaseBuiltModels() {
+		final ObjectArrayList<Integer> nativeModelIds = new ObjectArrayList<>();
+		final Consumer<NewOptimizedModel> release = model -> {
+			final NativeModel nativeModel = model.getNativeModel();
+			if (nativeModel != null) {
+				nativeModelIds.add(nativeModel.modelId);
+			}
+			model.close();
+		};
+		builtModels.forEach(holder -> holder.forEachModel(release));
+		builtBogie1Models.forEach(holder -> holder.forEachModel(release));
+		builtBogie2Models.forEach(holder -> holder.forEachModel(release));
+		if (!nativeModelIds.isEmpty()) {
+			NativeRuntime.freeModels(nativeModelIds);
+		}
 	}
 
 	public void iterateModels(ModelConsumer modelConsumer) {

@@ -44,6 +44,20 @@ public final class SimulationConflicts {
 	}
 
 	/**
+	 * Forgets every simulator's conflicts and the published snapshot (server stopping). The
+	 * per-simulator map used to survive a singleplayer world reload, keeping the previous
+	 * world's {@code Simulator} objects alive and merging their last conflicts into the new
+	 * world's {@code /mtr conflicts} screen.
+	 */
+	public static void clear() {
+		synchronized (LOCK) {
+			PER_SIMULATOR.clear();
+			FIRST_SEEN_MILLIS.clear();
+			snapshot = new ObjectArrayList<>();
+		}
+	}
+
+	/**
 	 * Requests one collection pass. Called once per server tick; each simulator collects on
 	 * its own thread at the start of its next tick, so this never blocks the server thread.
 	 */

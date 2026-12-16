@@ -52,6 +52,8 @@ public final class SignResource extends SignResourceSchema {
 	public static final float SMALL_SIGN_PADDING = 0.125F;
 
 	private static final int CACHE_TIMEOUT = 5000;
+	private static final int EXIT_CACHE_TIMEOUT = 1000;
+	private static final GenericLongCache<ObjectArrayList<StationExit>> SIGN_EXITS_CACHE = new GenericLongCache<>(EXIT_CACHE_TIMEOUT, true);
 	private static final GenericLongCache<Station> SIGN_STATION_CACHE = new GenericLongCache<>(CACHE_TIMEOUT, true);
 	private static final GenericLongCache<ObjectArrayList<Platform>> SIGN_PLATFORMS_CACHE = new GenericLongCache<>(CACHE_TIMEOUT, true);
 	private static final GenericLongCache<ObjectObjectImmutablePair<IntArrayList, String>> SIGN_PLATFORM_COLORS_AND_DESTINATIONS_CACHE = new GenericLongCache<>(CACHE_TIMEOUT, true);
@@ -272,42 +274,91 @@ public final class SignResource extends SignResourceSchema {
 		});
 	}
 
+	/**
+	 * The exits of the station at the sign, aggregated by identifier (the leading run of one
+	 * character type, e.g. the "A" of "A1"), for the exit sign and its selector.
+	 *
+	 * <p>Every distinct identifier becomes exactly one aggregated entry carrying the
+	 * destinations of every exit sharing it, with the station's own exit named exactly like
+	 * the identifier contributing first so the text beside a lone "A" tile is the main
+	 * exit's (the previous iteration-order pick took the first sub-exit's destination, which
+	 * hid the Chinese of a bilingual main exit behind an English-only "A1"). Sub-exits
+	 * ("A1") are listed separately and still contribute to the aggregated entry.</p>
+	 *
+	 * <p>Names are compared trimmed: an exit typed as {@code "A "} has {@code " "} as its
+	 * sub-part and was listed as a second tile reading "A" beside the aggregated "A" —
+	 * the overlapping / duplicated identifiers seen on signs. Sub-parts that are blank and
+	 * sub-exits whose name repeats an earlier one (imports, legacy data) are skipped, and
+	 * full-width / compatibility look-alikes ("Ａ") fold onto the same identifier. An exit
+	 * whose name is only the identifier IS the aggregated entry (upstream issue #1492: it
+	 * used to be listed both as the parent and as itself).</p>
+	 *
+	 * <p>Memoised for {@value #EXIT_CACHE_TIMEOUT} ms like the other sign lookups; the
+	 * aggregated entries are always fresh copies, never the station's live objects.</p>
+	 */
 	public static ObjectArrayList<StationExit> getStationExits(@Nullable BlockPos blockPos) {
-		final Station station = blockPos == null ? null : getStation(blockPos);
-		if (station == null) {
-			return new ObjectArrayList<>();
-		} else {
-			// Every distinct exit identifier (the leading run of the same character type,
-			// e.g. the "A" of "A1") becomes exactly one aggregated entry carrying the
-			// destinations of every exit sharing it. An exit whose name is only the
-			// identifier ("A") IS that entry: it used to be listed both as the aggregated
-			// parent and as itself, so the sign selector and the sign itself showed the
-			// exit twice and an edited destination did not show up on the aggregated tile
-			// (upstream issue #1492). Sub-exits ("A1") are listed separately and still
-			// contribute to the aggregated entry.
+		return blockPos == null ? new ObjectArrayList<>() : SIGN_EXITS_CACHE.get(blockPos.asLong(), () -> {
+			final Station station = getStation(blockPos);
+			if (station == null) {
+				return new ObjectArrayList<>();
+			}
+
 			final ObjectArrayList<StationExit> stationExitsSorted = new ObjectArrayList<>();
 			final Object2ObjectOpenHashMap<String, StationExit> addedParentExits = new Object2ObjectOpenHashMap<>();
+			final ObjectOpenHashSet<String> listedSubExits = new ObjectOpenHashSet<>();
 
-			station.getExits().forEach(stationExit -> {
-				final String[] stationExitNameSplit = DataHelper.getSplitStationExitName(stationExit.getName());
-				StationExit parentExit = addedParentExits.get(stationExitNameSplit[0]);
-				if (parentExit == null) {
-					// Always a copy: the station's own exit objects are live client data and
-					// must not accumulate destinations on every render.
-					parentExit = new StationExit();
-					parentExit.setName(stationExitNameSplit[0]);
-					addedParentExits.put(stationExitNameSplit[0], parentExit);
-					stationExitsSorted.add(parentExit);
+			// Pass 1: the station's own exits named exactly like an identifier seed their
+			// parent, so their destinations come first. Pass 2: everything else.
+			for (int pass = 1; pass <= 2; pass++) {
+				for (final StationExit stationExit : station.getExits()) {
+					final String exitName = normaliseExitName(stationExit.getName());
+					if (exitName.isEmpty()) {
+						continue;
+					}
+					final String[] stationExitNameSplit = DataHelper.getSplitStationExitName(exitName);
+					final boolean exactName = stationExitNameSplit[1].isBlank();
+					if ((pass == 1) != exactName) {
+						continue;
+					}
+
+					final StationExit parentExit = addedParentExits.computeIfAbsent(stationExitNameSplit[0], key -> {
+						// Always a copy: the station's own exit objects are live client data and
+						// must not accumulate destinations on every render.
+						final StationExit newParentExit = new StationExit();
+						newParentExit.setName(key);
+						stationExitsSorted.add(newParentExit);
+						return newParentExit;
+					});
+					parentExit.getDestinations().addAll(stationExit.getDestinations());
+
+					if (!exactName && listedSubExits.add(exitName)) {
+						stationExitsSorted.add(stationExit);
+					}
 				}
-				parentExit.getDestinations().addAll(stationExit.getDestinations());
-				if (!stationExitNameSplit[1].isEmpty()) {
-					stationExitsSorted.add(stationExit);
-				}
-			});
+			}
 
 			Collections.sort(stationExitsSorted);
 			return stationExitsSorted;
-		}
+		});
+	}
+
+	/**
+	 * Trimmed and NFKC-normalised (full-width Latin, compatibility forms) exit name: the
+	 * identifier keys of {@link #getStationExits} compare on this, so "A" and "Ａ" are one
+	 * exit and {@code "A "} no longer yields a blank sub-part.
+	 */
+	public static String normaliseExitName(String name) {
+		return java.text.Normalizer.normalize(name == null ? "" : name, java.text.Normalizer.Form.NFKC).trim();
+	}
+
+	/** Drops the per-station lookups (world unload, dimension change). */
+	public static void clearCaches() {
+		SIGN_STATION_CACHE.clear();
+		SIGN_PLATFORMS_CACHE.clear();
+		SIGN_PLATFORM_COLORS_AND_DESTINATIONS_CACHE.clear();
+		SIGN_ROUTES_CACHE.clear();
+		SIGN_STATIONS_CACHE.clear();
+		SIGN_EXITS_CACHE.clear();
 	}
 
 	public static ObjectObjectImmutablePair<IntArrayList, String> getPlatformColorsAndDestinations(long platformId) {

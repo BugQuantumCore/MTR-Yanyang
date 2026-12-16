@@ -42,8 +42,8 @@ public final class VehicleModel extends VehicleModelSchema {
 	public VehicleModel(ReaderBase readerBase, ResourceProvider resourceProvider) {
 		super(readerBase, resourceProvider);
 		updateData(readerBase);
-		modelPropertiesJsonReader = new JsonReader(Utilities.parseJson(resourceProvider.get(CustomResourceTools.formatIdentifierWithDefault(modelPropertiesResource, "json"))));
-		positionDefinitionsJsonReader = new JsonReader(Utilities.parseJson(resourceProvider.get(CustomResourceTools.formatIdentifierWithDefault(positionDefinitionsResource, "json"))));
+		modelPropertiesJsonReader = readJsonResource(modelPropertiesResource, "json", resourceProvider);
+		positionDefinitionsJsonReader = readJsonResource(positionDefinitionsResource, "json", resourceProvider);
 		modelLoaderBase = getModelLoaderBase(modelResource, textureResource, resourceProvider, flipTextureV);
 		builtVehicleModelHolderSupplier = createModelSupplier(modelPropertiesJsonReader, positionDefinitionsJsonReader);
 	}
@@ -73,10 +73,29 @@ public final class VehicleModel extends VehicleModelSchema {
 			flipTextureV,
 			resourceProvider
 		);
-		modelPropertiesJsonReader = new JsonReader(Utilities.parseJson(resourceProvider.get(CustomResourceTools.formatIdentifierWithDefault(modelPropertiesResource, "json"))));
-		positionDefinitionsJsonReader = new JsonReader(Utilities.parseJson(resourceProvider.get(CustomResourceTools.formatIdentifierWithDefault(positionDefinitionsResource, "json"))));
+		modelPropertiesJsonReader = readJsonResource(modelPropertiesResource, "json", resourceProvider);
+		positionDefinitionsJsonReader = readJsonResource(positionDefinitionsResource, "json", resourceProvider);
 		modelLoaderBase = getModelLoaderBase(modelResource, textureResource, resourceProvider, flipTextureV);
 		builtVehicleModelHolderSupplier = createModelSupplier(modelPropertiesJsonReader, positionDefinitionsJsonReader);
+	}
+
+	/**
+	 * Parse a referenced JSON resource, or fall back to an empty object.
+	 *
+	 * <p>The whole {@code custom_resources.json} entry is parsed as one object graph, so a
+	 * {@link VehicleModel} constructor that throws (a missing or malformed model-properties /
+	 * position-definitions file) used to abort the file's conversion: the vehicles registered
+	 * before it stayed, and every sign, rail, object and lift of the same pack was skipped.
+	 * The bad model slot now loads empty (logged); the rest of the pack loads.</p>
+	 */
+	private static JsonReader readJsonResource(String resource, String extension, ResourceProvider resourceProvider) {
+		final String identifier = CustomResourceTools.formatIdentifierWithDefault(resource, extension);
+		try {
+			return new JsonReader(Utilities.parseJson(resourceProvider.get(identifier)));
+		} catch (Exception e) {
+			MTR.LOGGER.error("Failed to parse [{}] referenced by a vehicle model; the model slot loads empty", identifier, e);
+			return new JsonReader(new JsonObject());
+		}
 	}
 
 	/**

@@ -80,6 +80,152 @@ if(WRVK_ENABLE_LTO)
     endif()
 endif()
 
+# ---------------------------------------------------------------------------
+# Code generation for the hot paths (parser, mesh builder, per-frame recorder).
+#
+# Everything here belongs to the class of optimisations that cannot change a
+# single floating-point result: the OBJ parser, the vertex pipeline and the
+# recorder have to stay bit-identical with the Java differential test
+# (NativeObjGoldenTest and the .golden files). So -ffast-math, -Ofast,
+# -funsafe-math-optimizations, -fassociative-math, -freciprocal-math,
+# -ffp-contract changes and -march are deliberately NOT in this list. Every
+# non-trivial flag is probed first, so a toolchain that does not know it (the
+# CI matrix spans the Android NDK, AppleClang on macOS and iOS, MSVC, MinGW
+# and Linux GCC) keeps building unchanged.
+# ---------------------------------------------------------------------------
+if(NOT MSVC)
+    # CMake's Release default is already -O3 on GCC/Clang; it is spelled out so
+    # the level never depends on a toolchain file or a distro preset that
+    # overrides CMAKE_CXX_FLAGS_RELEASE. Only Release: RelWithDebInfo and
+    # MinSizeRel keep their own defaults. -DNDEBUG is pinned the same way: it
+    # drops the assert() side effects and is what CMake's Release sets by
+    # default. Debug builds keep assertions.
+    add_compile_options($<$<CONFIG:Release>:-O3;-DNDEBUG>)
+
+    # -fno-math-errno: std::sqrt becomes the inline square-root instruction
+    #   instead of a libm call followed by an errno check. Only the errno side
+    #   effect goes away; the IEEE result (including NaN for a negative
+    #   argument) is identical. JOML's normalize() and applyScale() are the
+    #   callers that benefit.
+    # -fno-trapping-math: lifts the "must not raise/clear FP exception flags"
+    #   constraint on instruction selection (e.g. x != x no longer needs a
+    #   signalling-NaN-safe load). Code generation only; no value changes.
+    # -fomit-frame-pointer: one more register for the per-vertex loops. x86-64
+    #   already defaults to it at -O1+; aarch64 GCC 14 does not.
+    foreach(wrvk_flag IN ITEMS -fno-math-errno -fno-trapping-math -fomit-frame-pointer)
+        string(MAKE_C_IDENTIFIER "WRVK_HAS_${wrvk_flag}" wrvk_flag_variable)
+        check_cxx_compiler_flag("${wrvk_flag}" ${wrvk_flag_variable})
+        if(${wrvk_flag_variable})
+            add_compile_options("$<$<NOT:$<CONFIG:Debug>>:${wrvk_flag}>")
+        endif()
+    endforeach()
+
+    # -fdata-sections/-ffunction-sections plus --gc-sections: every function
+    #   and object sits in its own section, so the final link drops what the
+    #   shared library does not reach (the Rust staticlib contributes its own
+    #   per-function sections). Exported symbols are GC roots, so every wr_*
+    #   entry point and every explicitly visibility("default") JNI export stays
+    #   (verified with GNU ld on Linux: default-visibility symbols of archive
+    #   members survive even when nothing references them). The net effect on
+    #   speed is one less instruction-fetch miss; the real win is that the
+    #   test-only RecordingDispatch is not shipped. ELF only (Apple/Mach-O has
+    #   no --gc-sections; PE exports are left alone because the MinGW
+    #   dllexport/GC interplay cannot be verified here).
+    foreach(wrvk_flag IN ITEMS -fdata-sections -ffunction-sections)
+        string(MAKE_C_IDENTIFIER "WRVK_HAS_${wrvk_flag}" wrvk_flag_variable)
+        check_cxx_compiler_flag("${wrvk_flag}" ${wrvk_flag_variable})
+        if(${wrvk_flag_variable})
+            add_compile_options(${wrvk_flag})
+        endif()
+    endforeach()
+    if(NOT APPLE AND NOT WIN32)
+        include(CheckCXXSourceCompiles)
+        set(WRVK_SAVED_REQUIRED_LINK_OPTIONS "${CMAKE_REQUIRED_LINK_OPTIONS}")
+        set(CMAKE_REQUIRED_LINK_OPTIONS "-Wl,--gc-sections")
+        check_cxx_source_compiles("int main() { return 0; }" WRVK_LINK_GC_SECTIONS)
+        set(CMAKE_REQUIRED_LINK_OPTIONS "${WRVK_SAVED_REQUIRED_LINK_OPTIONS}")
+        if(WRVK_LINK_GC_SECTIONS)
+            add_link_options(-Wl,--gc-sections)
+        endif()
+    endif()
+
+    # -fno-plt: calls to exported functions go through the GOT instead of the
+    #   PLT stub, which removes a jump (and the I-relative relocs it needs) on
+    #   every cross-object call. ELF only; Apple/Mach-O has no PLT to bypass.
+    if(NOT APPLE)
+        check_cxx_compiler_flag("-fno-plt" WRVK_HAS_NO_PLT)
+        if(WRVK_HAS_NO_PLT)
+            add_compile_options(-fno-plt)
+        endif()
+    endif()
+
+    # -fvisibility=hidden: nothing that System.load's SymbolLookup needs is a
+    #   C++ symbol. The wr_* entry points are #[no_mangle] pub extern "C" in
+    #   the Rust core (the flag does not reach rustc), the two JNI entry points
+    #   in wrmain.cpp carry visibility("default") explicitly (and the JNI
+    #   lookup in tests/wrctor_tests.cpp resolves exactly those plus wr_*),
+    #   and everything else (wr_obj_*, wrcore_*, wrmain_*) is only ever linked
+    #   inside this shared object — the Rust objects reference wrcore_*/wrmain_*
+    #   at static link time, which hidden visibility does not affect. Hiding
+    #   the rest shrinks the dynamic symbol table and lets the compiler treat
+    #   the header classes as DSO-local.
+    option(WRVK_HIDDEN_VISIBILITY "Hide C++ symbols that are not part of the loaded ABI" ON)
+    if(WRVK_HIDDEN_VISIBILITY)
+        check_cxx_compiler_flag("-fvisibility=hidden" WRVK_HAS_VISIBILITY_HIDDEN)
+        if(WRVK_HAS_VISIBILITY_HIDDEN)
+            add_compile_options(-fvisibility=hidden)
+        endif()
+        # -fvisibility-inlines-hidden: the implicit inline member functions
+        #   (and the vtables/typeinfo they anchor) of the header classes follow
+        #   the hidden rule even where the class itself would stay default. No
+        #   exported C++ type exists (see above), so nothing loses an export;
+        #   the only exception types caught anywhere are libstdc++'s own
+        #   (bad_alloc), whose typeinfo lives in libstdc++ with default
+        #   visibility, so catch-matching across the DSO boundary is intact.
+        check_cxx_compiler_flag("-fvisibility-inlines-hidden" WRVK_HAS_VISIBILITY_INLINES_HIDDEN)
+        if(WRVK_HAS_VISIBILITY_INLINES_HIDDEN)
+            add_compile_options(-fvisibility-inlines-hidden)
+        endif()
+    endif()
+else()
+    # MSVC: /O2 is CMake's Release default (the maximum safe level here; /Ot
+    # and /Ob3 buy nothing for this code). /Gy /Gw put functions and globals in
+    # their own COMDATs so the linker can drop unreferenced ones (/OPT:REF) and
+    # fold byte-identical ones (/OPT:ICF). dllexport'd symbols are roots, so the
+    # wr_* entry points and the JNI exports survive. /arch is left at the
+    # x64 default (SSE2): /arch:AVX2 is not safe for the CPUs the mod targets
+    # and would have to be validated against the goldens first.
+    add_compile_options($<$<CONFIG:Release>:/O2;/DNDEBUG> /Gy /Gw)
+    add_link_options($<$<CONFIG:Release>:/INCREMENTAL:NO;/OPT:REF;/OPT:ICF>)
+endif()
+
+# Local benchmarking only: -march=native lets the compiler use this machine's
+# instruction set (AVX2/NEON). OFF by default because it is NOT a result-
+# preserving optimisation: with FMA available, GCC/Clang contract a*b+c into
+# fused multiply-adds (their default -ffp-contract=fast), which rounds
+# differently from the two-step arithmetic the Java reference and the goldens
+# were generated with. Builds made with this option are for timing only.
+option(WRVK_ENABLE_NATIVE "Tune the build for the build machine (-march=native); benchmarking only, may change FP results" OFF)
+if(WRVK_ENABLE_NATIVE)
+    if(MSVC)
+        check_cxx_compiler_flag("/arch:AVX2" WRVK_HAS_ARCH_AVX2)
+        if(WRVK_HAS_ARCH_AVX2)
+            add_compile_options(/arch:AVX2)
+        endif()
+    else()
+        check_cxx_compiler_flag("-march=native" WRVK_HAS_MARCH_NATIVE)
+        if(WRVK_HAS_MARCH_NATIVE)
+            add_compile_options(-march=native)
+        else()
+            # AppleClang on Apple Silicon has no -march, but tunes per -mcpu.
+            check_cxx_compiler_flag("-mcpu=native" WRVK_HAS_MCPU_NATIVE)
+            if(WRVK_HAS_MCPU_NATIVE)
+                add_compile_options(-mcpu=native)
+            endif()
+        endif()
+    endif()
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()

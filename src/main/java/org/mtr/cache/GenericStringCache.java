@@ -27,4 +27,9 @@ public final class GenericStringCache<T> extends GenericCacheBase<T, String, Obj
         protected void remove(Object2ObjectOpenHashMap<String, DataHolder<T>> map, String key) {
                 map.remove(key);
         }
+
+        @Override
+        protected void clear(Object2ObjectOpenHashMap<String, DataHolder<T>> map) {
+                map.clear();
+        }
 }

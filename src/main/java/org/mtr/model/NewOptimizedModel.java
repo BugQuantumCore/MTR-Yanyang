@@ -10,9 +10,13 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
+import org.mtr.libraries.it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
+import org.mtr.libraries.it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.nativeobj.NativeModel;
+import net.minecraft.client.renderer.LightTexture;
 
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -93,6 +97,181 @@ public final class NewOptimizedModel {
          * itself; {@code CustomResourceLoader.reload()} drains it on the render thread.
          */
         private static final Set<NewOptimizedModel> LIVE_GL_MODELS = new HashSet<>();
+
+        /**
+         * Per-light static buffer variants — see {@link #lightVariant(int)}.
+         *
+         * <p>The static {@link #vertexBuffer} of a model carries ONE baked lightmap
+         * coordinate for every vertex (full brightness, {@code 0xF000F0}). That is right
+         * for the self-lit stages and was the upstream way of drawing the scene-lit
+         * {@code EXTERIOR} stage too: dim the shader colour by {@code max(block, sky) / 15}.
+         * The colour route cannot darken what the lightmap then adds back — a train
+         * standing under the open sky at midnight is sampled at sky light 15, so the
+         * colour stays undimmed and the full-bright lightmap texel draws it at daytime
+         * brightness (the long-standing "models glow at night" look), and a shader pack
+         * reads the baked block-light component (15) straight into its own torch-light
+         * term. Nothing in the vanilla entity pipeline lets a static VBO change its
+         * lightmap per instance, so the direct-draw path draws the EXTERIOR instances
+         * through a <em>second static buffer per distinct packed light</em> instead: the
+         * retained emitter is replayed once with that light written into every vertex
+         * ({@code setLight}), exactly like the captured replay does per frame, and the
+         * result is cached. Per frame this costs nothing beyond a VBO bind; the
+         * vanilla lightmap (and any shader pack) then light the model exactly like the
+         * blocks around it, at every time of day.</p>
+         *
+         * <p>Budget: at most {@value #MAX_LIGHT_VARIANTS_PER_MODEL} variants per model
+         * (a car meets a handful of distinct light values on its runs: open sky, lit
+         * platform, tunnel) and {@value #LIGHT_VARIANT_BUDGET_BYTES >> 20} MiB of vertex
+         * data across all models, least-recently-used first. A car that moves through a
+         * lit/unlit boundary needs a new variant at most once per distinct value; at
+         * most {@value #MAX_LIGHT_VARIANT_BUILDS_PER_FRAME} are built per frame (a
+         * build is one replay of the stored vertices and one GPU upload), the rest of
+         * that frame falls back to the colour-dimmed base buffer and are built on the
+         * next frames. Render thread only.</p>
+         */
+        private static final int MAX_LIGHT_VARIANTS_PER_MODEL = 4;
+        private static final long LIGHT_VARIANT_BUDGET_BYTES = 64L << 20;
+        private static final int MAX_LIGHT_VARIANT_BUILDS_PER_FRAME = 16;
+        /** NEW_ENTITY stride, the bytes one vertex of a variant occupies. */
+        private static final int VARIANT_VERTEX_BYTES = 36;
+        /** Per-model variant buffers and the frame each was last used in, keyed by packed light. */
+        private final Int2ObjectOpenHashMap<VertexBuffer> lightVariants = new Int2ObjectOpenHashMap<>();
+        private final Int2LongOpenHashMap lightVariantLastUse = new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
+        private long lightVariantBytes;
+        private static long liveLightVariantBytes;
+        private static int lightVariantBuildsThisFrame;
+        private static long lightVariantFrame;
+        /** Global LRU of every live variant (oldest first), for the byte budget. */
+        private static final ArrayDeque<LightVariantEntry> LIGHT_VARIANT_LRU = new ArrayDeque<>();
+
+        private record LightVariantEntry(NewOptimizedModel model, int packedLight) {
+        }
+
+        /**
+         * Start a new MTR frame for the variant bookkeeping: resets the per-frame build
+         * allowance. Called once at the start of the drain ({@code MainRenderer#render}).
+         */
+        public static void resetLightVariantBuildBudget() {
+                lightVariantBuildsThisFrame = 0;
+                lightVariantFrame++;
+        }
+
+        /**
+         * @return the static buffer carrying the given packed light in every vertex for
+         *         this model, or {@code null} when no variant can be served right now
+         *         (no retained source vertices, no GL buffer, a per-vertex baked light
+         *         stream, or this frame's build allowance is spent — the caller then
+         *         falls back to the full-bright buffer with colour dimming).
+         *         {@code LightTexture.FULL_BRIGHT} maps onto the base buffer itself.
+         */
+        @Nullable
+        public VertexBuffer lightVariant(int packedLight) {
+                if (vertexBuffer == null || bakedLight) {
+                        return null;
+                }
+                if (packedLight == LightTexture.FULL_BRIGHT) {
+                        return vertexBuffer;
+                }
+                final VertexBuffer cached = lightVariants.get(packedLight);
+                if (cached != null) {
+                        lightVariantLastUse.put(packedLight, lightVariantFrame);
+                        return cached;
+                }
+                if (capturedVertices == null || lightVariantBuildsThisFrame >= MAX_LIGHT_VARIANT_BUILDS_PER_FRAME) {
+                        return null;
+                }
+                // Per-model cap: retire the variant that has gone unused the longest, but
+                // never one drawn earlier in this same frame (its VAO may still be the
+                // bound one until the next begin()). All of them used this frame: skip.
+                if (lightVariants.size() >= MAX_LIGHT_VARIANTS_PER_MODEL) {
+                        int oldestLight = 0;
+                        long oldestUse = Long.MAX_VALUE;
+                        for (final int key : lightVariantLastUse.keySet()) {
+                                final long use = lightVariantLastUse.get(key);
+                                if (use < oldestUse) {
+                                        oldestUse = use;
+                                        oldestLight = key;
+                                }
+                        }
+                        if (oldestUse >= lightVariantFrame) {
+                                return null;
+                        }
+                        closeLightVariant(oldestLight, true);
+                }
+                lightVariantBuildsThisFrame++;
+                final VertexBuffer variant;
+                try {
+                        // A translation-only replay with zero offset: positions and normals
+                        // pass through and every vertex gets the instance light.
+                        variant = createVertexBuffer(drawMode, DefaultVertexFormat.NEW_ENTITY, vertexConsumer -> appendCapturedTranslated(vertexConsumer, 0, 0, 0, packedLight));
+                } catch (Throwable t) {
+                        MTR.LOGGER.warn("Failed to build a light variant for texture [{}]", texture, t);
+                        return null;
+                }
+                final long bytes = Math.max(0, vertexCount) * VARIANT_VERTEX_BYTES;
+                lightVariants.put(packedLight, variant);
+                lightVariantLastUse.put(packedLight, lightVariantFrame);
+                lightVariantBytes += bytes;
+                LIGHT_VARIANT_LRU.addLast(new LightVariantEntry(this, packedLight));
+                liveLightVariantBytes += bytes;
+                evictLightVariants();
+                return variant;
+        }
+
+        private static void evictLightVariants() {
+                if (liveLightVariantBytes <= LIGHT_VARIANT_BUDGET_BYTES) {
+                        return;
+                }
+                // One sweep over the deque as it stands: a variant drawn earlier this frame
+                // may still be the bound VAO until the next begin(), so it is re-queued
+                // instead of being closed; if every live variant is in that state the
+                // budget waits for the next frame.
+                final int sweep = LIGHT_VARIANT_LRU.size();
+                for (int i = 0; i < sweep && liveLightVariantBytes > LIGHT_VARIANT_BUDGET_BYTES && !LIGHT_VARIANT_LRU.isEmpty(); i++) {
+                        final LightVariantEntry eldest = LIGHT_VARIANT_LRU.removeFirst();
+                        if (eldest.model.lightVariantLastUse.get(eldest.packedLight) >= lightVariantFrame) {
+                                LIGHT_VARIANT_LRU.addLast(eldest);
+                                continue;
+                        }
+                        eldest.model.closeLightVariant(eldest.packedLight, false);
+                }
+        }
+
+        private void closeLightVariant(int packedLight, boolean removeFromLru) {
+                final VertexBuffer variant = lightVariants.remove(packedLight);
+                if (variant == null) {
+                        return;
+                }
+                lightVariantLastUse.remove(packedLight);
+                final long bytes = Math.max(0, vertexCount) * VARIANT_VERTEX_BYTES;
+                lightVariantBytes -= bytes;
+                liveLightVariantBytes -= bytes;
+                if (removeFromLru) {
+                        LIGHT_VARIANT_LRU.removeIf(entry -> entry.model() == this && entry.packedLight() == packedLight);
+                }
+                try {
+                        variant.close();
+                } catch (Throwable t) {
+                        MTR.LOGGER.warn("Failed to close a light variant of texture [{}]", texture, t);
+                }
+        }
+
+        private void closeLightVariants() {
+                // Copy the keys: closeLightVariant removes from the map being iterated.
+                for (final int key : lightVariants.keySet().toIntArray()) {
+                        closeLightVariant(key, true);
+                }
+                lightVariants.clear();
+                lightVariantLastUse.clear();
+        }
+
+        /**
+         * Whether this model's vertex stream carries a per-vertex baked lightmap (the
+         * shared rail-region batches); such models are drawn as they are.
+         */
+        public boolean hasBakedLight() {
+                return bakedLight;
+        }
         /**
          * Pre-built {@code colorModulator} arrays for every value of {@code lightMultiplier}
          * the renderer ever emits. The renderer derives {@code lightMultiplier} from a 4-bit
@@ -214,21 +393,35 @@ public final class NewOptimizedModel {
          * positions and transformed normals already in the vertex stream.
          * Ownership of the built mesh passes to RenderType/Radiance.
          */
+        /**
+         * Dedicated builder for the captured meshes and the buffer uploads of this class —
+         * never vanilla's shared {@code Tesselator}: a throwing emitter leaves a half-written
+         * vertex in the builder, and on 1.21.1 {@code BufferBuilder#build} then throws from
+         * its end-vertex check before resetting, so the shared ByteBufferBuilder kept the
+         * partial bytes and every later vanilla mesh began with that garbage (and every later
+         * begin() on it failed). A tainted builder is replaced by a fresh one (the old
+         * native buffer is released with the failed build when it can be, otherwise it is
+         * simply dropped — rare, and at most a few hundred KB).
+         */
+        private static final Tesselator[] UPLOAD_TESSELATOR = {new Tesselator()};
+
+        private static Tesselator uploadTesselator() {
+                return UPLOAD_TESSELATOR[0];
+        }
+
         public void renderCaptured(RenderType layer, Consumer<VertexConsumer> instances) {
-                final BufferBuilder builder = Tesselator.getInstance().begin(drawMode, DefaultVertexFormat.NEW_ENTITY);
+                final BufferBuilder builder = uploadTesselator().begin(drawMode, DefaultVertexFormat.NEW_ENTITY);
                 final MeshData mesh;
                 try {
                         instances.accept(builder);
                         mesh = builder.build();
                 } catch (Throwable t) {
-                        // A throwing emitter used to leave the shared Tesselator in its
-                        // "building" state: every later begin() on it then failed, taking
-                        // down PIDS, text and every other immediate-mode draw for the rest of
-                        // the session. Finalise (discard) the half-written build instead.
+                        // Finalise (discard) the half-written build; when the finalisation itself
+                        // fails (the 1.21.1 end-vertex check), replace the tainted builder.
                         try {
                                 builder.build();
                         } catch (RuntimeException ignored) {
-                                // already reset by the failed build
+                                UPLOAD_TESSELATOR[0] = new Tesselator();
                         }
                         MTR.LOGGER.error("Failed to capture model vertices for texture [{}]", texture, t);
                         return;
@@ -322,6 +515,9 @@ public final class NewOptimizedModel {
                 }
                 CAPTURED_CONSUMER.target = target;
                 CAPTURED_CONSUMER.pose = pose;
+                // A previous appendCapturedTranslated left translation-only mode set;
+                // this replay transforms through the pose like appendCaptured does.
+                CAPTURED_CONSUMER.translationOnly = false;
                 CAPTURED_CONSUMER.light = light;
                 CAPTURED_CONSUMER.preserveLight = bakedLight;
                 try {
@@ -347,6 +543,7 @@ public final class NewOptimizedModel {
                                 return;
                         }
                 }
+                closeLightVariants();
                 if (vertexBuffer != null) {
                         vertexBuffer.close();
                 }
@@ -363,19 +560,21 @@ public final class NewOptimizedModel {
                 final ObjectArrayList<NewOptimizedModel> models;
                 synchronized (LIVE_GL_MODELS) {
                         models = new ObjectArrayList<>(LIVE_GL_MODELS);
-                        LIVE_GL_MODELS.clear();
                 }
-                // Close outside the registry lock, one failure at a time: a single GL error
-                // used to abort the loop and leak every remaining VAO/VBO of the old set.
+                // close() unregisters each model, so the registry is left empty by the loop;
+                // clear it afterwards for anything that registered concurrently. Outside the
+                // registry lock, one failure at a time: a single GL error used to abort the
+                // loop and leak every remaining VAO/VBO of the old set. Every model's light
+                // variants go with it.
                 for (int i = 0; i < models.size(); i++) {
-                        final NewOptimizedModel model = models.get(i);
-                        if (model.vertexBuffer != null) {
-                                try {
-                                        model.vertexBuffer.close();
-                                } catch (Throwable t) {
-                                        MTR.LOGGER.warn("Failed to close a vertex buffer during resource reload", t);
-                                }
+                        try {
+                                models.get(i).close();
+                        } catch (Throwable t) {
+                                MTR.LOGGER.warn("Failed to close a model's vertex buffers during resource reload", t);
                         }
+                }
+                synchronized (LIVE_GL_MODELS) {
+                        LIVE_GL_MODELS.clear();
                 }
         }
 
@@ -456,16 +655,33 @@ public final class NewOptimizedModel {
          * {@code VertexBuffer.unbind()} (the drain does both in its {@code finally}).</p>
          */
 //? if >= 1.21.4 {
-        public void begin(@Nullable CompiledShaderProgram shaderProgram) {
+        public VertexBuffer begin(@Nullable CompiledShaderProgram shaderProgram) {
 //? } else {
-        /*public void begin(@Nullable ShaderInstance shaderProgram) {
+        /*public VertexBuffer begin(@Nullable ShaderInstance shaderProgram) {
 //
 *///? }
-                if (vertexBuffer != null && shaderProgram != null) {
-                        vertexBuffer.bind();
+                return vertexBuffer == null ? null : beginVariant(vertexBuffer, shaderProgram);
+        }
+
+        /**
+         * Bind the given buffer of this model — the base buffer or a light variant —
+         * and prime the default uniforms once for a run of {@link #renderVariant} draws
+         * (same contract as {@link #begin}).
+         *
+         * @return the bound buffer
+         */
+//? if >= 1.21.4 {
+        public VertexBuffer beginVariant(VertexBuffer buffer, @Nullable CompiledShaderProgram shaderProgram) {
+//? } else {
+        /*public VertexBuffer beginVariant(VertexBuffer buffer, @Nullable ShaderInstance shaderProgram) {
+//
+*///? }
+                if (shaderProgram != null) {
+                        buffer.bind();
                         shaderProgram.setDefaultUniforms(drawMode, RenderSystem.getModelViewMatrix(), RenderSystem.getProjectionMatrix(), Minecraft.getInstance().getWindow());
                         shaderProgram.apply();
                 }
+                return buffer;
         }
 
         /**
@@ -480,7 +696,22 @@ public final class NewOptimizedModel {
         /*public void renderBound(Matrix4f matrix4f, float lightMultiplier, @Nullable ShaderInstance shaderProgram) {
 //
 *///? }
-                if (vertexBuffer != null && shaderProgram != null) {
+                if (vertexBuffer != null) {
+                        renderVariant(vertexBuffer, matrix4f, lightMultiplier, shaderProgram);
+                }
+        }
+
+        /**
+         * Issue one draw of a bound buffer of this model — the base buffer or a light
+         * variant — after {@link #beginVariant}; same arguments as {@link #renderBound}.
+         */
+//? if >= 1.21.4 {
+        public void renderVariant(VertexBuffer buffer, Matrix4f matrix4f, float lightMultiplier, @Nullable CompiledShaderProgram shaderProgram) {
+//? } else {
+        /*public void renderVariant(VertexBuffer buffer, Matrix4f matrix4f, float lightMultiplier, @Nullable ShaderInstance shaderProgram) {
+//
+*///? }
+                if (buffer != null && shaderProgram != null) {
                         if (shaderProgram.MODEL_VIEW_MATRIX != null) {
                                 MODEL_VIEW_SCRATCH.set(RenderSystem.getModelViewMatrix()).mul(matrix4f);
                                 shaderProgram.MODEL_VIEW_MATRIX.set(MODEL_VIEW_SCRATCH);
@@ -492,7 +723,7 @@ public final class NewOptimizedModel {
                                 shaderProgram.COLOR_MODULATOR.set(colorModulatorFor(lightMultiplier));
                                 shaderProgram.COLOR_MODULATOR.upload();
                         }
-                        vertexBuffer.draw();
+                        buffer.draw();
                 }
         }
 
@@ -500,9 +731,15 @@ public final class NewOptimizedModel {
 //? if >= 1.21.4 {
                 return VertexBuffer.uploadStatic(drawMode, vertexFormat, callback);
 //? } else {
-                /*final BufferBuilder builder = Tesselator.getInstance().begin(drawMode, vertexFormat);
+                /*final BufferBuilder builder = uploadTesselator().begin(drawMode, vertexFormat);
                 callback.accept(builder);
-                final MeshData renderedBuffer = builder.build();
+                final MeshData renderedBuffer;
+                try {
+                        renderedBuffer = builder.build();
+                } catch (RuntimeException e) {
+                        UPLOAD_TESSELATOR[0] = new Tesselator();
+                        throw e;
+                }
                 final VertexBuffer vertexBuffer = new VertexBuffer(VertexBuffer.Usage.STATIC);
                 vertexBuffer.bind();
                 vertexBuffer.upload(renderedBuffer);

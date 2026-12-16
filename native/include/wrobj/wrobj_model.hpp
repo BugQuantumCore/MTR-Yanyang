@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -104,6 +105,17 @@ struct RawMesh {
 
     void clear();
     void append(const RawMesh& next);
+    /// Same result as append(const RawMesh&), for a source that is no longer
+    /// needed afterwards: the vertex array and the per-face index lists are
+    /// moved instead of copied.
+    void append(RawMesh&& next);
+    /// Same result as append() of a copy of `next` that went through
+    /// applyTranslation(x, y, z) and, when `flipY180`, applyRotationY(180):
+    /// the copy, the translation and the rotation happen while each vertex is
+    /// written into this mesh, so no temporary mesh and no second copy of the
+    /// index lists are ever allocated. Per vertex the operations are the same
+    /// ones, in the same order, as the two-pass form.
+    void appendPlaced(const RawMesh& next, float x, float y, float z, bool flipY180);
     void triangulate();
     void distinct();
     void generateNormals();
@@ -125,6 +137,12 @@ struct RawModel {
     std::vector<RawMesh> meshes;
 
     void append(const RawMesh& next);
+    /// Move form of append(const RawMesh&), see RawMesh::append(RawMesh&&).
+    void append(RawMesh&& next);
+    /// RawMesh::appendPlaced() into the bucket `material` selects: this is
+    /// ObjModel.addTransformation's "copy, translate, maybe rotate, then
+    /// RawModel.append" in one traversal of the source mesh.
+    void appendPlaced(const RawMesh& next, const MaterialProps& material, float x, float y, float z, bool flipY180);
     void triangulate();
     void distinct();
     void generateNormals();
@@ -190,13 +208,15 @@ struct ObjDocument {
 
 /// Parse an OBJ document. Input is decoded as US-ASCII because ObjReader uses
 /// StandardCharsets.US_ASCII: bytes >= 0x80 become U+FFFD, and that matters for
-/// group names produced by non-English model editors.
+/// group names produced by non-English model editors. The text is read through
+/// the view, so the caller's buffer is neither copied nor outlived: every name
+/// the document keeps is copied into its own storage.
 /// Returns false only on structural failure, which mirrors the Java behaviour of
 /// aborting the whole load.
-bool parseObj(const std::string& content, ObjDocument& out);
+bool parseObj(std::string_view content, ObjDocument& out);
 
 /// Parse an MTL document. Returns false on structural failure.
-bool parseMtl(const std::string& content, std::vector<Mtl>& out);
+bool parseMtl(std::string_view content, std::vector<Mtl>& out);
 
 // ---------------------------------------------------------------------------
 // Group extraction (ObjUtils.groupToObj / ObjSplitting)
@@ -219,6 +239,12 @@ void groupToFragment(const ObjDocument& document, const ObjGroup& group, ObjFrag
 /// unique per vertex, then collapse everything onto a single vertex index.
 /// This is where the reference implementation's vertex ordering is decided.
 void convertToRenderable(const ObjFragment& input, ObjFragment& out);
+
+/// Same result as the const overload for an input fragment that is no longer
+/// needed afterwards: the vertex/texcoord/normal arrays and the pass-through
+/// triangles are moved instead of copied. (Both callers in the builder discard
+/// the input fragment right after this call.)
+void convertToRenderable(ObjFragment&& input, ObjFragment& out);
 
 // ---------------------------------------------------------------------------
 // Mesh construction (ObjModelLoader.loadModel body)

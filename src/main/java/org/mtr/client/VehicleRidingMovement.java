@@ -76,15 +76,29 @@ public class VehicleRidingMovement {
 	private static final long TOUCH_BOARD_COOLDOWN_MILLIS = 3000;
 	private static long touchBoardCooldownUntilMillis;
 
+	/**
+	 * Set while {@code MainRenderer#render} drops every MTR draw (the Beryl transition grace
+	 * window): no {@link #movePlayer} call refreshes the riding cooldown then, and counting
+	 * those frames used to dismount the rider five frames into the window — the server
+	 * received the dismount while the train kept moving.
+	 */
+	private static boolean renderPaused;
+
+	public static void setRenderPaused(boolean paused) {
+		renderPaused = paused;
+	}
+
 	public static void tick() {
 		final Minecraft minecraftClient = Minecraft.getInstance();
 		final ItemDriverKey driverKey = getValidHoldingKey(ridingDepotId);
 
-		if (ridingVehicleCooldown < RIDING_COOLDOWN && shiftHoldingTicks < SHIFT_ACTIVATE_TICKS) {
-			ridingVehicleCooldown++;
-		} else {
-			// If no vehicles are updating the player's position, dismount the player
-			stopRiding();
+		if (!renderPaused) {
+			if (ridingVehicleCooldown < RIDING_COOLDOWN && shiftHoldingTicks < SHIFT_ACTIVATE_TICKS) {
+				ridingVehicleCooldown++;
+			} else {
+				// If no vehicles are updating the player's position, dismount the player
+				stopRiding();
+			}
 		}
 
 		/* Player explicitly mounted to something else while riding the vehicle, we will give way */
@@ -323,6 +337,14 @@ public class VehicleRidingMovement {
 
 	public static boolean isRiding(long vehicleId) {
 		return vehicleId == ridingVehicleId;
+	}
+
+	/**
+	 * @return whether the local player is currently riding any vehicle or lift — decided
+	 *         before the per-vehicle render loop, so it never depends on iteration order
+	 */
+	public static boolean isRidingAnything() {
+		return ridingVehicleId != 0;
 	}
 
 	public static void overrideDoors() {

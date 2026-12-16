@@ -327,6 +327,7 @@ public class CustomResourceLoader {
          * Vehicles loaded from a resource pack are not affected.
          */
         public static void clearCustomVehicles(String vehicleId) {
+                final ObjectArrayList<VehicleResource> removedVehicles = new ObjectArrayList<>();
                 for (final TransportMode transportMode : TransportMode.values()) {
                         final ObjectArrayList<String> vehicleIdsToRemove = new ObjectArrayList<>();
                         VEHICLES_CACHE.get(transportMode).values().forEach(vehicleResourceDetails -> {
@@ -335,9 +336,17 @@ public class CustomResourceLoader {
                                         vehicleIdsToRemove.add(vehicleResource.getId());
                                         VEHICLES.get(transportMode).remove(vehicleResource);
                                         VEHICLES_TAGS.get(transportMode).remove(vehicleResource.getId());
+                                        removedVehicles.add(vehicleResource);
                                 }
                         });
                         vehicleIdsToRemove.forEach(checkVehicleId -> VEHICLES_CACHE.get(transportMode).remove(checkVehicleId));
+                }
+                // Every editor update replaces the preview vehicles; their built models (GL
+                // buffers, native meshes) must go with them, or each refresh re-uploads the whole
+                // set while the previous one stays live until the next full reload. The buffers
+                // and the exchange are closed on the render thread, which owns them.
+                if (!removedVehicles.isEmpty()) {
+                        Minecraft.getInstance().execute(() -> removedVehicles.forEach(VehicleResource::releaseBuiltModels));
                 }
         }
 

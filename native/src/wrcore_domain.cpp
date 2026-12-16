@@ -14,7 +14,10 @@
 // Semantics are a byte-for-byte port of the former wrx.cpp handlers,
 // including the per-model failure paths (which publish RES_ERROR, bump the
 // result sequence and still ack the message) versus the poison paths (which
-// publish nothing and break the stream).
+// publish nothing and break the stream). One addition on the boundary only:
+// every extern "C" entry point converts a C++ exception (bad_alloc from a
+// registry or recorder allocation) into that same poison reply instead of
+// letting it unwind into the Rust poller's frames (see guardedReply below).
 
 #include "wrcore/wrcore.h"
 #include "wrx/wrx.hpp"
@@ -77,10 +80,6 @@ struct Writer {
                 out.insert(out.end(), bytes, bytes + size);
         }
 };
-
-uint32_t roundUp8(uint32_t v) {
-        return (v + 7) & ~7u;
-}
 
 // ---------------------------------------------------------------------------
 // Core — the registry + handlers. A function-local static (thread-safe
@@ -374,12 +373,28 @@ struct Core {
 
                 // reply: requestId, groupCount, per group {name, modelId, meshCount, meshes...}
                 reply.clear();
+                // Exact byte count of the reply below, so the reused buffer
+                // grows once instead of doubling through the mesh loop:
+                // header + per group {len, name, modelId, meshCount} + per mesh
+                // {meshId, vertexCount, indexCount, aabb[6], kd×4, nameLen, name}.
+                constexpr size_t GROUP_FIXED_BYTES = 3 * sizeof(uint32_t);
+                constexpr size_t MESH_FIXED_BYTES = 8 * sizeof(uint32_t) + sizeof(wrx::MeshInfo::aabb);
+                {
+                        size_t bytes = 2 * sizeof(uint32_t);
+                        for (const GroupBuild& groupBuild : groupBuilds) {
+                                bytes += GROUP_FIXED_BYTES + groupBuild.name.size() + groupBuild.meshInfos.size() * MESH_FIXED_BYTES;
+                                for (const wrx::MeshInfo& info : groupBuild.meshInfos) {
+                                        bytes += info.name.size();
+                                }
+                        }
+                        reply.reserve(bytes);
+                }
                 Writer w{reply};
                 w.write(requestId);
                 const uint32_t groupCount = static_cast<uint32_t>(groupBuilds.size());
                 w.write(groupCount);
                 for (uint32_t g = 0; g < groupCount; g++) {
-                        const GroupBuild& groupBuild = groupBuilds[g];
+                        GroupBuild& groupBuild = groupBuilds[g];
                         const uint32_t groupNameLength = static_cast<uint32_t>(groupBuild.name.size());
                         w.write(groupNameLength);
                         w.blob(groupBuild.name.data(), groupNameLength);
@@ -402,8 +417,11 @@ struct Core {
                         }
                         auto model = std::make_unique<ModelEntry>();
                         model->modelId = groupBuild.modelId;
-                        model->meshInfos = groupBuild.meshInfos;
-                        model->meshes = groupBuild.meshes;
+                        // The reply is written; the vectors move into the registry
+                        // instead of being deep-copied (one string allocation
+                        // per mesh saved).
+                        model->meshInfos = std::move(groupBuild.meshInfos);
+                        model->meshes = std::move(groupBuild.meshes);
                         models[groupBuild.modelId] = std::move(model);
                 }
                 out = finishResult(WRCORE_OK, 0, wrx::RES_MODELS, true);
@@ -517,10 +535,11 @@ struct Core {
                 }
 
                 reply.clear();
+                const uint32_t meshCount = static_cast<uint32_t>(model->meshInfos.size());
+                reply.reserve(3 * sizeof(uint32_t) + meshCount * (sizeof(uint32_t) + sizeof(wrx::MeshInfo::aabb)));
                 Writer w{reply};
                 w.write(requestId);
                 w.write(model->modelId);
-                const uint32_t meshCount = static_cast<uint32_t>(model->meshInfos.size());
                 w.write(meshCount);
                 for (uint32_t i = 0; i < meshCount; i++) {
                         w.write(model->meshInfos[i].meshId);
@@ -770,6 +789,25 @@ Core& core() {
         return instance;
 }
 
+// Every wrcore_* entry point runs its handler through this. An exception that
+// escapes an extern "C" function into the Rust poller's frames is undefined
+// behaviour there, and the realistic source is std::bad_alloc from a registry
+// insertion or a recorder allocation during LOAD_OBJ / INSTANCE / the v2
+// uploads (the Rust side cannot name the condition, so it is reported as the
+// budget error). The caller's lock_guard is outside the try: the stack
+// unwinds through the handler only, the mutex stays held until the caller
+// returns as usual, and the poison reply carries no result payload (the
+// partially built `reply` buffer is never published). No-throw cost: the
+// handlers are the normal path and the catch sits in the cold section.
+template <typename Handler>
+WrcoreReply guardedReply(Core& c, Handler&& handler) {
+        try {
+                return handler();
+        } catch (...) {
+                return c.finish(WRCORE_POISON, wrx::ERR_OVERFLOW);
+        }
+}
+
 } // namespace
 
 extern "C" {
@@ -793,15 +831,21 @@ WrcoreReply wrcore_init_vulkan(const uint8_t* data, uint32_t size) {
         if (!host.valid) {
                 return c.finish(WRCORE_POISON, wrx::ERR_INCONSISTENT);
         }
-        if (c.hostInitCallback != nullptr) {
-                c.hostInitCallback(&host, c.hostInitUser);
-        }
-        if (c.recorder != nullptr) {
-                c.recorder->attachHost(host);
-        }
-        WrcoreReply out = c.finish(WRCORE_OK, 0);
-        out.vulkanReady = c.recorder != nullptr && c.recorder->hasHost() ? 1u : 0u;
-        return out;
+        // The host-init trampoline allocates (loader dispatch + recorder) and
+        // attachHost builds the descriptor pools: guarded like every other
+        // handler so a bad_alloc surfaces as a poison reply, not as an
+        // exception unwinding into the Rust poller.
+        return guardedReply(c, [&]() {
+                if (c.hostInitCallback != nullptr) {
+                        c.hostInitCallback(&host, c.hostInitUser);
+                }
+                if (c.recorder != nullptr) {
+                        c.recorder->attachHost(host);
+                }
+                WrcoreReply out = c.finish(WRCORE_OK, 0);
+                out.vulkanReady = c.recorder != nullptr && c.recorder->hasHost() ? 1u : 0u;
+                return out;
+        });
 }
 
 WrcoreReply wrcore_load_shaders(const uint8_t* data, uint32_t size) {
@@ -812,31 +856,41 @@ WrcoreReply wrcore_load_shaders(const uint8_t* data, uint32_t size) {
         if (reader.overflow || count > 16) {
                 return c.finish(WRCORE_POISON, reader.overflow ? wrx::ERR_INCONSISTENT : wrx::ERR_VULKAN);
         }
-        for (uint32_t i = 0; i < count && !reader.overflow; i++) {
-                const uint32_t key = reader.read<uint32_t>();
-                const uint32_t byteCount = reader.read<uint32_t>();
-                const uint8_t* bytes = nullptr;
-                uint32_t byteLen = 0;
-                if (!reader.bytes(byteCount, bytes, byteLen) || byteLen < 16 || (byteLen & 3) != 0) {
-                        return c.finish(WRCORE_POISON, reader.overflow ? wrx::ERR_INCONSISTENT : wrx::ERR_VULKAN);
+        // uploadShader copies the SPIR-V into owned vectors: allocation, so guarded.
+        return guardedReply(c, [&]() {
+                for (uint32_t i = 0; i < count && !reader.overflow; i++) {
+                        const uint32_t key = reader.read<uint32_t>();
+                        const uint32_t byteCount = reader.read<uint32_t>();
+                        const uint8_t* bytes = nullptr;
+                        uint32_t byteLen = 0;
+                        if (!reader.bytes(byteCount, bytes, byteLen) || byteLen < 16 || (byteLen & 3) != 0) {
+                                return c.finish(WRCORE_POISON, reader.overflow ? wrx::ERR_INCONSISTENT : wrx::ERR_VULKAN);
+                        }
+                        if (c.recorder != nullptr) {
+                                c.recorder->uploadShader(key, bytes, byteLen);
+                        }
                 }
-                if (c.recorder != nullptr) {
-                        c.recorder->uploadShader(key, bytes, byteLen);
+                if (reader.overflow) {
+                        return c.finish(WRCORE_POISON, wrx::ERR_INCONSISTENT);
                 }
-        }
-        if (reader.overflow) {
-                return c.finish(WRCORE_POISON, wrx::ERR_INCONSISTENT);
-        }
-        return c.finish(WRCORE_OK, 0);
+                return c.finish(WRCORE_OK, 0);
+        });
 }
+
+// The six message handlers below share one shape: parse, run the handler
+// inside guardedReply (an exception becomes the poison reply), return the
+// reply struct the handler filled in. `out` is zero-initialised exactly as
+// before and set by every handler path.
 
 WrcoreReply wrcore_load_obj(const uint8_t* data, uint32_t size) {
         Core& c = core();
         std::lock_guard<std::mutex> lock(c.mutex);
         Reader reader{data, size, 0};
         WrcoreReply out{};
-        c.handleLoadObj(reader, out);
-        return out;
+        return guardedReply(c, [&]() {
+                c.handleLoadObj(reader, out);
+                return out;
+        });
 }
 
 WrcoreReply wrcore_make_instance(const uint8_t* data, uint32_t size) {
@@ -844,8 +898,10 @@ WrcoreReply wrcore_make_instance(const uint8_t* data, uint32_t size) {
         std::lock_guard<std::mutex> lock(c.mutex);
         Reader reader{data, size, 0};
         WrcoreReply out{};
-        c.handleInstance(reader, out);
-        return out;
+        return guardedReply(c, [&]() {
+                c.handleInstance(reader, out);
+                return out;
+        });
 }
 
 WrcoreReply wrcore_free_models(const uint8_t* data, uint32_t size) {
@@ -853,8 +909,10 @@ WrcoreReply wrcore_free_models(const uint8_t* data, uint32_t size) {
         std::lock_guard<std::mutex> lock(c.mutex);
         Reader reader{data, size, 0};
         WrcoreReply out{};
-        c.handleFreeModels(reader, out);
-        return out;
+        return guardedReply(c, [&]() {
+                c.handleFreeModels(reader, out);
+                return out;
+        });
 }
 
 WrcoreReply wrcore_upload_texture(const uint8_t* data, uint32_t size) {
@@ -862,8 +920,10 @@ WrcoreReply wrcore_upload_texture(const uint8_t* data, uint32_t size) {
         std::lock_guard<std::mutex> lock(c.mutex);
         Reader reader{data, size, 0};
         WrcoreReply out{};
-        c.handleUploadTexture(reader, out);
-        return out;
+        return guardedReply(c, [&]() {
+                c.handleUploadTexture(reader, out);
+                return out;
+        });
 }
 
 WrcoreReply wrcore_free_texture(const uint8_t* data, uint32_t size) {
@@ -871,8 +931,10 @@ WrcoreReply wrcore_free_texture(const uint8_t* data, uint32_t size) {
         std::lock_guard<std::mutex> lock(c.mutex);
         Reader reader{data, size, 0};
         WrcoreReply out{};
-        c.handleFreeTexture(reader, out);
-        return out;
+        return guardedReply(c, [&]() {
+                c.handleFreeTexture(reader, out);
+                return out;
+        });
 }
 
 WrcoreReply wrcore_upload_mesh(const uint8_t* data, uint32_t size) {
@@ -880,18 +942,29 @@ WrcoreReply wrcore_upload_mesh(const uint8_t* data, uint32_t size) {
         std::lock_guard<std::mutex> lock(c.mutex);
         Reader reader{data, size, 0};
         WrcoreReply out{};
-        c.handleUploadMesh(reader, out);
-        return out;
+        return guardedReply(c, [&]() {
+                c.handleUploadMesh(reader, out);
+                return out;
+        });
 }
 
 int32_t wrcore_record_frame(const void* header, const uint8_t* externals, const uint8_t* items) {
         Core& c = core();
+        // The domain lock spans the whole recording: it is what keeps a
+        // concurrent wrcore_shutdown_domain from destroying the recorder
+        // under this call (see the recorder's own lock comment in wrvk.cpp).
         std::lock_guard<std::mutex> lock(c.mutex);
         if (c.recorder == nullptr) {
                 return 0;
         }
         const auto* frameHeader = static_cast<const wrx::FrameHeader*>(header);
-        return c.recorder->recordFrame(*frameHeader, externals, items) ? 1 : 0;
+        try {
+                return c.recorder->recordFrame(*frameHeader, externals, items) ? 1 : 0;
+        } catch (...) {
+                // The frame path allocates nothing, so this is a belt-and-braces
+                // guard: a failed frame counts as an error on the Rust side.
+                return 0;
+        }
 }
 
 void wrcore_set_host_init_callback(WrcoreHostInit callback, void* user) {
@@ -904,15 +977,21 @@ void wrcore_set_host_init_callback(WrcoreHostInit callback, void* user) {
 void wrcore_shutdown_domain(void) {
         Core& c = core();
         std::lock_guard<std::mutex> lock(c.mutex);
-        if (c.recorder != nullptr) {
-                for (const auto& entry : c.models) {
-                        for (const auto& info : entry.second->meshInfos) {
-                                c.recorder->freeMesh(info.meshId);
+        // freeMesh/freeTexture allocate nothing, but an exception here would
+        // still be UB across the Rust boundary; swallow it (the state is being
+        // torn down anyway) instead of letting it escape.
+        try {
+                if (c.recorder != nullptr) {
+                        for (const auto& entry : c.models) {
+                                for (const auto& info : entry.second->meshInfos) {
+                                        c.recorder->freeMesh(info.meshId);
+                                }
+                        }
+                        for (const auto& entry : c.textures) {
+                                c.recorder->freeTexture(entry.first);
                         }
                 }
-                for (const auto& entry : c.textures) {
-                        c.recorder->freeTexture(entry.first);
-                }
+        } catch (...) {
         }
         c.models.clear();
         c.meshIndex.clear();

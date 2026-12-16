@@ -4,6 +4,7 @@ package org.mtr.neoforge;
 
 /*import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -65,9 +66,16 @@ public final class ModEventBusClient {
 		BLOCK_COLORS.forEach(consumer -> consumer.accept(event));
 	}
 
+	/**
+	 * The custom-resource reload runs once the block atlas has been stitched. The atlas was
+	 * renamed from {@code textures/atlas/blocks.png} to
+	 * {@code textures/atlas/block_textures.png} in 1.21.2, so a literal {@code blocks.png}
+	 * suffix never matched on 1.21.4 and {@code CustomResourceLoader.reload()} never ran:
+	 * no vehicles, signs or rails loaded at all. Compare against the version's own constant.
+	 */
 	@SubscribeEvent
 	public static void resourceReload(TextureAtlasStitchedEvent event) {
-		if (resourceReloadRunnable != null && event.getAtlas().location().getPath().endsWith("blocks.png")) {
+		if (resourceReloadRunnable != null && event.getAtlas().location().equals(InventoryMenu.BLOCK_ATLAS)) {
 			resourceReloadRunnable.run();
 		}
 	}

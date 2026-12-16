@@ -123,13 +123,23 @@ public abstract class ModelLoaderBase {
 			final ObjectArrayList<AABB> floors = new ObjectArrayList<>();
 			final ObjectArrayList<AABB> doorways = new ObjectArrayList<>();
 			final ObjectArrayList<AABB> weatherCoverBoxes = new ObjectArrayList<>();
-			// Car-space bounds of every part's geometry at every placement — the collision hull
-			// the vehicle renderer fits to the car body (see RenderVehicles#registerCarCollisionBoxes).
+			modelProperties.iterateParts(modelPropertiesPart -> modelPropertiesPart.writeCache(nameToNewOptimizedModelGroup, nameToRawModelDisplayParts, positionDefinitions, rawModels, rawDoorModelDetailsList, displays, floors, doorways, weatherCoverBoxes, modelProperties.getModelYOffset()));
+			// Car-space bounds of the body geometry: the union of the placed mesh vertices of
+			// every part and condition, read from the very groups the car is drawn from —
+			// the frame the renderer places the car in, so the collision hull fitted to it
+			// (see RenderVehicles#registerCarCollisionBoxes) lines up with what is on screen.
+			// (Re-deriving the bounds through the floor/doorway box mapping mirrored them
+			// about the car for every part placed off-centre.)
 			final double[] bodyBounds = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
-			modelProperties.iterateParts(modelPropertiesPart -> {
-				modelPropertiesPart.writeCache(nameToNewOptimizedModelGroup, nameToRawModelDisplayParts, positionDefinitions, rawModels, rawDoorModelDetailsList, displays, floors, doorways, weatherCoverBoxes, modelProperties.getModelYOffset());
-				modelPropertiesPart.extendCarBounds(nameToNewOptimizedModelGroup, positionDefinitions, modelProperties.getModelYOffset(), bodyBounds);
-			});
+			final double[] groupBounds = new double[6];
+			for (final NewOptimizedModelGroup group : rawModels.values()) {
+				if (group.vertexBounds(groupBounds)) {
+					for (int i = 0; i < 3; i++) {
+						bodyBounds[i] = Math.min(bodyBounds[i], groupBounds[i]);
+						bodyBounds[i + 3] = Math.max(bodyBounds[i + 3], groupBounds[i + 3]);
+					}
+				}
+			}
 			final boolean hasBodyBounds = bodyBounds[0] <= bodyBounds[3] && bodyBounds[1] <= bodyBounds[4] && bodyBounds[2] <= bodyBounds[5];
 			builtModel1 = new BuiltVehicleModelHolder(modelProperties, get(rawModels), rawDoorModelDetailsList, drawMode, displays, floors, doorways, weatherCoverBoxes, hasBodyBounds ? new AABB(bodyBounds[0], bodyBounds[1], bodyBounds[2], bodyBounds[3], bodyBounds[4], bodyBounds[5]) : null);
 		}

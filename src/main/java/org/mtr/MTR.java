@@ -56,7 +56,6 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Random;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -270,6 +269,7 @@ public final class MTR {
 
                 EventRegistryServer.registerServerStopping(minecraftServer -> {
                         ArrivalsCacheServer.clearAll();
+                        org.mtr.data.SimulationConflicts.clear();
                         ServerRailPaths.stop();
                         if (main != null) {
                                 main.stop();
@@ -348,7 +348,10 @@ public final class MTR {
         }
 
         public static boolean isChunkLoaded(Level world, BlockPos blockPos) {
-                return world.getChunkSource().getChunkNow(blockPos.getX() / 16, blockPos.getZ() / 16) != null && world.hasChunksAt(blockPos, blockPos);
+                // Section coordinates, not truncating division: blockPos.getX() / 16 rounds
+                // toward zero, so every position in the chunk west/north of the origin (-16 to -1)
+                // resolved to chunk 0 and the method answered for the wrong chunk.
+                return world.getChunkSource().getChunkNow(blockPos.getX() >> 4, blockPos.getZ() >> 4) != null && world.hasChunksAt(blockPos, blockPos);
         }
 
         public static void updateRidingEntity(ServerPlayer serverPlayerEntity, boolean dismount) {
@@ -425,8 +428,12 @@ public final class MTR {
                 MTR.webserverSetup = webserverSetup;
         }
 
+        private static final java.util.concurrent.ThreadLocalRandom RANDOM = java.util.concurrent.ThreadLocalRandom.current();
+
         public static String randomString() {
-                return Integer.toHexString(new Random().nextInt());
+                // One shared RNG instead of a new Random (seeded from the global nanotime
+                // counter, under its lock) per call — called once per Blockbench element.
+                return Integer.toHexString(RANDOM.nextInt());
         }
 
         /**

@@ -80,13 +80,25 @@ public class RouteMapGenerator implements IGui {
 		fontSizeSmall = fontSizeBig / 2;
 	}
 
+	/**
+	 * Supersampling of the dot-matrix raster: the text is rasterised at twice the final
+	 * dot resolution and every 2×2 block of coverage is averaged before a dot is lit.
+	 * Sampling one pixel per dot with a 50% threshold dropped every stroke of an ideograph
+	 * thinner than half a dot — 線, 體, 鹽 and even 火车东站 lost most of their strokes while
+	 * Latin text stayed legible, which read as "the Chinese is missing" on scrolling
+	 * train displays. Averaging keeps a dot lit from a quarter of the coverage.
+	 */
+	private static final int PIXEL_SUPERSAMPLE = 2;
+	private static final int PIXEL_COVERAGE_THRESHOLD = 0x40;
+
 	@Nullable
 	public static NativeImage generatePixelatedText(String text, int textColor, int maxWidth, double cjkSizeRatio, boolean fullPixel) {
 		try {
 			final int scale = fullPixel ? 1 : PIXEL_SCALE;
 			final int newMaxWidth = maxWidth / scale;
 			final int[] dimensions = new int[2];
-			final byte[] pixels = DynamicTextureCache.instance.getTextPixels(text, dimensions, newMaxWidth, Integer.MAX_VALUE, (int) Math.round(PIXEL_RESOLUTION * (cjkSizeRatio > 0 ? cjkSizeRatio + 1 : 1)), (int) Math.round(PIXEL_RESOLUTION * (cjkSizeRatio < 0 ? 1 - cjkSizeRatio : 1)), 0, HorizontalAlignment.CENTER);
+			final byte[] raster = DynamicTextureCache.instance.getTextPixels(text, dimensions, newMaxWidth * PIXEL_SUPERSAMPLE, Integer.MAX_VALUE, (int) Math.round(PIXEL_RESOLUTION * PIXEL_SUPERSAMPLE * (cjkSizeRatio > 0 ? cjkSizeRatio + 1 : 1)), (int) Math.round(PIXEL_RESOLUTION * PIXEL_SUPERSAMPLE * (cjkSizeRatio < 0 ? 1 - cjkSizeRatio : 1)), 0, HorizontalAlignment.CENTER);
+			final byte[] pixels = downsample(raster, dimensions, PIXEL_SUPERSAMPLE);
 			final int width = Math.min(newMaxWidth, dimensions[0]) * scale;
 			final int height = dimensions[1] * scale;
 
@@ -767,12 +779,38 @@ public class RouteMapGenerator implements IGui {
 		}
 	}
 
+	/**
+	 * Averages every {@code factor}×{@code factor} block of a grayscale raster into one sample
+	 * and rewrites {@code dimensions} in samples. Blocks at the right or bottom edge that the
+	 * raster only partly covers are averaged over the samples they actually contain.
+	 */
+	private static byte[] downsample(byte[] raster, int[] dimensions, int factor) {
+		final int rasterWidth = dimensions[0];
+		final int rasterHeight = dimensions[1];
+		if (rasterWidth <= 0 || rasterHeight <= 0) {
+			return raster;
+		}
+		final int width = (rasterWidth + factor - 1) / factor;
+		final int height = (rasterHeight + factor - 1) / factor;
+		final byte[] out = new byte[width * height];
+		for (int y = 0; y < rasterHeight; y++) {
+			for (int x = 0; x < rasterWidth; x++) {
+				// Rounded quarter (for factor 2) of one sample: a single fully covered sample of a
+				// block then reaches the 25% threshold exactly.
+				out[(y / factor) * width + x / factor] += (byte) (((raster[y * rasterWidth + x] & 0xFF) + factor * factor / 2) / (factor * factor));
+			}
+		}
+		dimensions[0] = width;
+		dimensions[1] = height;
+		return out;
+	}
+
 	private static void drawStringPixelated(NativeImage nativeImage, byte[] pixels, int[] textDimensions, int textColor, boolean fullPixel) {
 		final int yOffset = (textDimensions[1] * (fullPixel ? 1 : PIXEL_SCALE) - nativeImage.getHeight()) / 2;
 		int drawX = 0;
 		int drawY = 0;
 		for (int i = 0; i < textDimensions[0] * textDimensions[1]; i++) {
-			if ((pixels[i] & 0xFF) > 0x7F) {
+			if ((pixels[i] & 0xFF) >= PIXEL_COVERAGE_THRESHOLD) {
 				if (fullPixel) {
 					drawPixelSafe(nativeImage, drawX, drawY - yOffset, textColor);
 				} else {

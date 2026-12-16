@@ -5,6 +5,8 @@ import net.minecraft.resources.ResourceLocation;
 import org.jspecify.annotations.Nullable;
 import org.mtr.core.data.StationExit;
 import org.mtr.core.tool.Utilities;
+
+import java.util.List;
 import org.mtr.font.FontRenderHelper;
 import org.mtr.font.FontRenderOptions;
 import org.mtr.tool.DataHelper;
@@ -29,10 +31,28 @@ public final class SpecialSignStationExitRenderer extends SpecialSignRouteStatio
 		return GuiHelper.WHITE_COLOR;
 	}
 
+	/**
+	 * The destination text drawn beside a single selected exit. The aggregated entry of an
+	 * identifier ("A") carries the destinations of every exit sharing it, and this used to be
+	 * their plain first element in station order: a sub-exit entered as English-only ("A1":
+	 * "Lobby") ahead of the bilingual main exit ("A": "大堂|Lobby") made the "A" tile read
+	 * English only — the Chinese was there and never drawn. The first destination that
+	 * carries more than one language wins; otherwise the first one, as before.
+	 */
 	@Nullable
 	@Override
 	protected String getText(@Nullable StationExit data, String customText) {
-		return data == null ? customText : Utilities.getElement(data.getDestinations(), 0);
+		if (data == null) {
+			return customText;
+		}
+		final List<String> destinations = data.getDestinations();
+		String first = Utilities.getElement(destinations, 0);
+		for (int i = 0; i < destinations.size(); i++) {
+			if (destinations.get(i).contains("|")) {
+				return destinations.get(i);
+			}
+		}
+		return first;
 	}
 
 	@Override
@@ -43,8 +63,11 @@ public final class SpecialSignStationExitRenderer extends SpecialSignRouteStatio
 	public static void renderText(PoseStack matrixStack, String stationExitName, ResourceLocation font, float x, float y, float zOffset, float width, float height) {
 		final String[] stationExitNameSplit = DataHelper.getSplitStationExitName(stationExitName);
 		final float textSize = height * GuiHelper.MINECRAFT_FONT_SIZE / GuiHelper.MINECRAFT_TEXT_LINE_HEIGHT;
-		final float width1 = FontRenderHelper.render(null, stationExitNameSplit[0], FontRenderOptions.builder().maxFontSize(textSize).build()).leftFloat();
-		final float width2 = FontRenderHelper.render(null, stationExitNameSplit[1], FontRenderOptions.builder().maxFontSize(textSize / 2).build()).leftFloat();
+		// Measured with the sign's own font: the widths place the sub-number after the identifier,
+		// and the default (Noto) font is wider than the vanilla one the measurements used to
+		// assume, so "A1" and wider identifiers had their number drawn into the identifier.
+		final float width1 = FontRenderHelper.render(null, stationExitNameSplit[0], FontRenderOptions.builder().font(font).maxFontSize(textSize).build()).leftFloat();
+		final float width2 = FontRenderHelper.render(null, stationExitNameSplit[1], FontRenderOptions.builder().font(font).maxFontSize(textSize / 2).build()).leftFloat();
 		final float scale = Math.min(1, width / (width1 + width2));
 		final float textX = x + (Math.max(0, width - width1 * scale - width2 * scale) - width) / 2;
 		final float textY = y + height / 2;

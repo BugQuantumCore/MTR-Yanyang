@@ -192,13 +192,43 @@ public final class RailwaySignScreen extends WindowBase {
 		return stationListSelectorScreen;
 	}
 
+	/**
+	 * The id under which a selected exit is stored in the sign's NBT ({@code selected_ids}).
+	 *
+	 * <p>Names are compared trimmed and NFKC-normalised, exactly like the exit list they are
+	 * matched against ({@code SignResource#getStationExits}), so "A " and "Ａ" select the
+	 * same tile the list shows. The historic packing shifts every character into an 8-bit slot,
+	 * which is lossless for up to eight Latin-1 characters (every identifier such as "A" or
+	 * "B1" and every Chinese one, whose 16-bit characters land on whole bytes when there are
+	 * at most four) and stays in use for them so existing signs keep their selections. Longer
+	 * names used to lose their leading characters and had their bytes overwritten
+	 * ("North Exit 1" and "South Exit 1" were the same id, so selecting one drew both): they
+	 * now get a 64-bit FNV-1a hash with the sign bit set, disjoint from every packed value
+	 * that an at-most-four-character name can produce.</p>
+	 */
 	public static long serializeExit(String exitName) {
-		final char[] characters = exitName.toCharArray();
-		long code = 0;
-		for (final char character : characters) {
-			code = code << 8;
-			code += character;
+		final String normalised = SignResource.normaliseExitName(exitName);
+		final int length = normalised.length();
+		boolean packable = length <= 4;
+		if (!packable && length <= 8) {
+			packable = normalised.chars().allMatch(character -> character <= 0xFF);
 		}
-		return code;
+		if (packable) {
+			// Exactly the historic arithmetic (a plain add of the whole 16-bit unit, carries and
+			// all), so every id already stored in a sign's NBT is reproduced.
+			long code = 0;
+			for (int i = 0; i < length; i++) {
+				code = code << 8;
+				code += normalised.charAt(i);
+			}
+			return code;
+		}
+		// 64-bit FNV-1a over the UTF-16 units.
+		long hash = 0xcbf29ce484222325L;
+		for (int i = 0; i < length; i++) {
+			hash ^= normalised.charAt(i);
+			hash *= 0x100000001b3L;
+		}
+		return hash | Long.MIN_VALUE;
 	}
 }

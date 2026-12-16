@@ -114,9 +114,13 @@ public abstract class RenderSignalBase<T extends BlockSignalBase.BlockEntityBase
 
 				(isBackSide ? railIds2 : railIds1).addAll(aspectState.railIds);
 			}
-
-			entity.checkForRedstoneUpdate(redstoneLevel, railIds1, railIds2);
 		}
+
+		// Once per block, after both sides collected their rail ids: inside the loop
+		// the first side's call started the redstone cooldown, so the call carrying
+		// the back side's ids was always rejected and a double-sided signal never
+		// blocked the rails behind it.
+		entity.checkForRedstoneUpdate(redstoneLevel, railIds1, railIds2);
 	}
 
 	protected abstract void render(StoredMatrixTransformations storedMatrixTransformations, T entity, ClientLevel world, float tickDelta, int light, int occupiedAspect, boolean isBackSide);

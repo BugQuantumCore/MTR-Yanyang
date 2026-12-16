@@ -21,6 +21,7 @@ import org.mtr.libraries.jakarta.servlet.http.HttpServlet;
 import org.mtr.libraries.jakarta.servlet.http.HttpServletRequest;
 import org.mtr.libraries.jakarta.servlet.http.HttpServletResponse;
 import org.mtr.model.ObjModelLoader;
+import org.mtr.model.ModelLoaderBase;
 import org.mtr.resource.*;
 import org.mtr.screen.ReloadCustomResourcesScreen;
 
@@ -31,6 +32,17 @@ public abstract class AbstractResourcePackCreatorServlet extends HttpServlet {
 
 	protected static final Object2ObjectAVLTreeMap<String, String> MODELS = new Object2ObjectAVLTreeMap<>();
 	protected static final Object2ObjectAVLTreeMap<String, byte[]> TEXTURES = new Object2ObjectAVLTreeMap<>();
+	/**
+	 * Names of the uploaded textures, readable from any thread: model validation (worker) asks
+	 * whether a gangway / barrier panel texture exists — the uploads register in the texture
+	 * manager only, never in the resource manager, so a resource-manager check dropped them.
+	 */
+	protected static final java.util.concurrent.ConcurrentHashMap<String, Boolean> UPLOADED_TEXTURE_NAMES = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** @return whether a Resource Pack Creator upload currently provides this texture (as {@code namespace:path}) */
+	public static boolean isUploadedTexture(String name) {
+		return UPLOADED_TEXTURE_NAMES.containsKey(name);
+	}
 
 	@Nullable
 	protected static ResourceWrapper resourceWrapper;
@@ -64,6 +76,7 @@ public abstract class AbstractResourcePackCreatorServlet extends HttpServlet {
 			if (name.endsWith(".png")) {
 				resourceWrapper.addTextureResource(name);
 				TEXTURES.put(name, bytes);
+				UPLOADED_TEXTURE_NAMES.add(name);
 				try {
 					final ResourceLocation identifier = ResourceLocation.parse(name);
 					final ByteBuffer byteBuffer = ByteBuffer.allocateDirect(bytes.length);
@@ -89,6 +102,12 @@ public abstract class AbstractResourcePackCreatorServlet extends HttpServlet {
 			} else if (name.endsWith(".obj")) {
 				final ObjModelLoader objModelLoader = new ObjModelLoader(ResourceLocation.parse(""));
 				objModelLoader.loadModel(content, mtlString -> "", textureString -> ResourceLocation.parse(""), true, false);
+				// The loader parses on the render worker: the group names used to be read before
+				// that task ran, so every OBJ upload arrived in the web UI with no model parts.
+				// Wait (bounded) for the parse to publish them.
+				if (!ModelLoaderBase.awaitParsing(15000)) {
+					MTR.LOGGER.warn("Timed out waiting for the OBJ model [{}] to parse; its model parts may be incomplete", name);
+				}
 				resourceWrapper.addModelResource(new ModelWrapper(name, objModelLoader.getNames()));
 				MODELS.put(name, content);
 			} else if (name.endsWith(".mtl")) {

@@ -26,4 +26,11 @@ public final class MinecraftModelResource extends MinecraftModelResourceSchema {
 			return false;
 		}
 	}
+
+	@Override
+	public int hashCode() {
+		// equals without hashCode in an ObjectArraySet (CustomResourceLoader#MINECRAFT_MODEL_RESOURCES)
+		// made lookups fall back to identity: the same model listed twice was stored twice.
+		return 31 * (31 * (31 + modelResource.hashCode()) + modelPropertiesResource.hashCode()) + positionDefinitionsResource.hashCode();
+	}
 }

@@ -26,14 +26,14 @@
 #include "wrobj/wrobj_model.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -88,10 +88,6 @@ struct KeyEntry {
     bool hasColor = false;
 };
 
-void freeKeyEntries(std::vector<KeyEntry>& entries) {
-    entries.clear();
-}
-
 char* duplicateString(const std::string& value) {
     char* copy = static_cast<char*>(std::malloc(value.size() + 1));
     if (copy == nullptr) {
@@ -138,30 +134,29 @@ namespace {
 ///     "textures\\\\body.png"  -> "textures/body.png"
 ///     "textures\\\\\\body.png" -> "textures//body.png"
 std::string normaliseTextureString(const std::string& value) {
-    // Pass one: every "\\" becomes "/".
-    std::string passOne;
-    passOne.reserve(value.size());
+    // One pass: a doubled backslash has to become one '/' before any single
+    // backslash does ("\\\\" collapses to one slash, it does not become two),
+    // which consuming the pair in one step guarantees, and everything else
+    // takes the second pass's rule directly: '\' becomes '/' and upper-case
+    // letters fold down. The two passes it replaces built the string twice.
+    std::string out;
+    out.reserve(value.size());
     size_t index = 0;
     while (index < value.size()) {
-        if (value[index] == '\\' && index + 1 < value.size() && value[index + 1] == '\\') {
-            passOne.push_back('/');
-            index += 2;
-        } else {
-            passOne.push_back(value[index]);
-            index++;
-        }
-    }
-
-    // Pass two: every remaining "\" becomes "/", and upper-case letters fold down.
-    std::string out;
-    out.reserve(passOne.size());
-    for (const char raw : passOne) {
+        const char raw = value[index];
         if (raw == '\\') {
             out.push_back('/');
+            if (index + 1 < value.size() && value[index + 1] == '\\') {
+                index += 2;
+            } else {
+                index++;
+            }
         } else if (raw >= 'A' && raw <= 'Z') {
             out.push_back(static_cast<char>(raw - 'A' + 'a'));
+            index++;
         } else {
             out.push_back(raw);
+            index++;
         }
     }
     return out;
@@ -192,14 +187,16 @@ bool parseDocument(
     if (objContent == nullptr || objLength <= 0) {
         return false;
     }
-    const std::string objText(objContent, static_cast<size_t>(objLength));
+    // The text is parsed through a view of the host's buffer; it used to be
+    // copied into a std::string first (one allocation and one memcpy of the
+    // whole file per load, for nothing the parser needed).
+    const std::string_view objText(objContent, static_cast<size_t>(objLength));
     if (!wrobj::parseObj(objText, document)) {
         return false;
     }
 
     if (mtlContent != nullptr && mtlLength > 0) {
-        const std::string mtlText(mtlContent, static_cast<size_t>(mtlLength));
-        if (!wrobj::parseMtl(mtlText, mtls)) {
+        if (!wrobj::parseMtl(std::string_view(mtlContent, static_cast<size_t>(mtlLength)), mtls)) {
             // ObjModelLoader catches per-file MTL failures and leaves the material
             // map empty. Mirror that instead of failing the whole load.
             mtls.clear();
@@ -233,16 +230,34 @@ void collectKeys(
     // map built from every MTL file the OBJ declared.
     const bool materialsPresent = !mtls.empty();
 
+    // The key order is the order the faces carry their material key in, group by
+    // group in activation order. This walks the document directly rather than
+    // running groupToFragment + convertToRenderable per group only to read the
+    // keys back: the pipeline preserves the face order (triangulation emits a
+    // triangle for every face with >= 3 corners and keeps materialKey on each),
+    // so the sequence of non-empty keys it would surface is exactly
+    //   for each group: for each faceIndex: if v.size() >= 3: materialKey
+    // Doing that spares the host a full renderable conversion of the whole
+    // document per call (wr_obj_keys_load and every builder create run this).
+    //
+    // "Already seen" is a set of views into the document's own strings, so it
+    // never copies a key. It is sized for a material count, not a face count:
+    // a model carries a handful of keys, and a bucket per face would zero
+    // megabytes of hash table for a set of ten strings.
+    std::unordered_set<std::string_view> seenKeys;
+    seenKeys.reserve(64);
     for (const ObjGroup& group : document.groups) {
         if (group.faceIndices.empty()) {
             continue;
         }
-        ObjFragment fragment;
-        wrobj::groupToFragment(document, group, fragment);
-        ObjFragment renderable;
-        wrobj::convertToRenderable(fragment, renderable);
-
-        for (const ParsedFace& face : renderable.faces) {
+        for (const int32_t faceIndex : group.faceIndices) {
+            if (faceIndex < 0 || static_cast<size_t>(faceIndex) >= document.faces.size()) {
+                continue; // groupToFragment drops the face, so it has no key either
+            }
+            const ParsedFace& face = document.faces[static_cast<size_t>(faceIndex)];
+            if (face.v.size() < 3) {
+                continue; // triangulation emits nothing for it
+            }
             // javagl only creates a material group when the document carried a `usemtl`
             // statement: ObjSplitting.splitByMaterialGroups iterates
             // obj.getNumMaterialGroups(), and ObjReader never creates that group when no
@@ -257,15 +272,8 @@ void collectKeys(
             if (face.materialKey.empty()) {
                 continue;
             }
-
-            bool alreadySeen = false;
-            for (const KeyEntry& entry : keys) {
-                if (entry.key == face.materialKey) {
-                    alreadySeen = true;
-                    break;
-                }
-            }
-            if (alreadySeen) {
+            const std::string_view key(face.materialKey);
+            if (!seenKeys.insert(key).second) {
                 continue;
             }
 
@@ -277,7 +285,7 @@ void collectKeys(
             entry.color = kDefaultColor;
 
             // ObjModelLoader's three-way texture/colour choice.
-            const auto mtlIterator = mtlIndexByName.find(face.materialKey);
+            const auto mtlIterator = mtlIndexByName.find(entry.key);
             if (!materialsPresent) {
                 entry.textureString = options.materialGroupName == "_"
                         ? std::string()
@@ -334,8 +342,10 @@ bool buildSourceMeshes(
     ObjFragment fragment;
     wrobj::groupToFragment(document, group, fragment);
 
+    // The fragment is not needed afterwards, so the renderable conversion moves
+    // its property arrays and pass-through triangles instead of copying them.
     ObjFragment renderable;
-    wrobj::convertToRenderable(fragment, renderable);
+    wrobj::convertToRenderable(std::move(fragment), renderable);
 
     // splitByMaterialGroups: distinct material keys in first-use order.
     //
@@ -344,29 +354,32 @@ bool buildSourceMeshes(
     // put those faces in and the Java renderer drops them. Both walks have to agree on the
     // resulting key set and its order, because the key metadata below is matched to these
     // faces by name and the host's handle array is indexed by that order.
+    //
+    // Only face positions are collected here (into renderable.faces), not copies
+    // of the faces: a ParsedFace copy is four heap allocations, and the mesh
+    // loop below reads the faces in place. The key -> bucket lookup is a hash
+    // map so a model with many materials is not O(faces x materials).
     std::vector<std::string> materialKeys;
-    std::vector<std::vector<ParsedFace>> facesByMaterial;
-    for (const ParsedFace& face : renderable.faces) {
+    std::vector<std::vector<uint32_t>> facesByMaterial;
+    std::unordered_map<std::string_view, size_t> materialIndexByKey;
+    for (size_t facePosition = 0; facePosition < renderable.faces.size(); facePosition++) {
+        const ParsedFace& face = renderable.faces[facePosition];
         if (face.materialKey.empty()) {
             continue;
         }
 
-        size_t index = 0;
-        for (; index < materialKeys.size(); index++) {
-            if (materialKeys[index] == face.materialKey) {
-                break;
-            }
-        }
-        if (index == materialKeys.size()) {
+        auto bucket = materialIndexByKey.find(face.materialKey);
+        if (bucket == materialIndexByKey.end()) {
+            bucket = materialIndexByKey.emplace(std::string_view(face.materialKey), materialKeys.size()).first;
             materialKeys.push_back(face.materialKey);
             facesByMaterial.emplace_back();
         }
-        facesByMaterial[index].push_back(face);
+        facesByMaterial[bucket->second].push_back(static_cast<uint32_t>(facePosition));
     }
 
     for (size_t materialIndex = 0; materialIndex < materialKeys.size(); materialIndex++) {
         const std::string& rawKey = materialKeys[materialIndex];
-        const std::vector<ParsedFace>& faces = facesByMaterial[materialIndex];
+        const std::vector<uint32_t>& faces = facesByMaterial[materialIndex];
         if (faces.empty()) {
             continue;
         }
@@ -391,25 +404,35 @@ bool buildSourceMeshes(
         mesh.material.color = key.color;
 
         const bool flipV = key.flipTextureV || useKeyFlipForGroup;
-        mesh.vertices.reserve(renderable.vertices.size());
+        mesh.vertices.resize(renderable.vertices.size());
         for (size_t i = 0; i < renderable.vertices.size(); i++) {
-            Vertex vertex;
+            Vertex& vertex = mesh.vertices[i];
             vertex.position = renderable.vertices[i];
             vertex.normal = i < renderable.normals.size() ? renderable.normals[i] : wrobj::Vec3f();
             const wrobj::Vec3f texCoord =
                     i < renderable.texCoords.size() ? renderable.texCoords[i] : wrobj::Vec3f();
             vertex.u = texCoord.x;
             vertex.v = flipV ? 1.0F - texCoord.y : texCoord.y;
-            mesh.vertices.push_back(vertex);
         }
 
-        for (const ParsedFace& face : faces) {
+        // One triangle per (three-cornered) face, and the index list of each is
+        // exactly three entries: the arrays are allocated once at their final
+        // size instead of growing. A face with fewer corners is skipped exactly
+        // as before (none exists after triangulation, but the check stays).
+        size_t triangleCount = 0;
+        for (const uint32_t facePosition : faces) {
+            if (renderable.faces[facePosition].v.size() >= 3) {
+                triangleCount++;
+            }
+        }
+        mesh.faces.resize(triangleCount);
+        size_t trianglePosition = 0;
+        for (const uint32_t facePosition : faces) {
+            const ParsedFace& face = renderable.faces[facePosition];
             if (face.v.size() < 3) {
                 continue;
             }
-            Face triangle;
-            triangle.vertices = {face.v[0], face.v[1], face.v[2]};
-            mesh.faces.push_back(std::move(triangle));
+            mesh.faces[trianglePosition++].vertices = {face.v[0], face.v[1], face.v[2]};
         }
 
         // ObjModelLoader calls validateVertexIndex() here; a bad index aborts the
@@ -439,14 +462,14 @@ T* allocateArray(size_t count) {
     return static_cast<T*>(std::malloc(count * sizeof(T)));
 }
 
-/// Pack the interleaved vertex buffer for one mesh.
+/// Pack the interleaved vertex buffer for one mesh directly at `out` (space for
+/// vertices.size() * WROBJ_VERTEX_STRIDE bytes must exist).
 ///
 /// Field order and normal handling reproduce RawMesh.upload exactly: position and
 /// UV as float32, then the normal normalized, scaled by 127 and truncated to
 /// int8, then a padding byte because the stride is 23 before padding.
-void packVertices(const std::vector<Vertex>& vertices, std::vector<uint8_t>& out) {
-    out.resize(vertices.size() * WROBJ_VERTEX_STRIDE);
-    uint8_t* cursor = out.data();
+void packVertices(const std::vector<Vertex>& vertices, uint8_t* out) {
+    uint8_t* cursor = out;
     for (const Vertex& vertex : vertices) {
         std::memcpy(cursor, &vertex.position.x, sizeof(float));
         std::memcpy(cursor + 4, &vertex.position.y, sizeof(float));
@@ -690,13 +713,11 @@ extern "C" WrObjBuilder* wr_obj_builder_create_group(
         if (filterByName && group.name != filter) {
             continue;
         }
-        std::vector<SourceMeshEntry> meshes;
-        if (!buildSourceMeshes(document, group, keys, false, meshes)) {
+        // Source meshes are built straight into the builder's list: an
+        // intermediate per-group vector only added a move of every mesh.
+        if (!buildSourceMeshes(document, group, keys, false, builder->source)) {
             delete builder;
             return nullptr;
-        }
-        for (SourceMeshEntry& entry : meshes) {
-            builder->source.push_back(std::move(entry));
         }
     }
 
@@ -822,40 +843,39 @@ extern "C" void wr_obj_builder_add_transform(
     for (const SourceMeshEntry& entry : builder->source) {
         // RawMesh's copy constructor: a CUTOUT source adopts the requested shader
         // type, every other source keeps its own MaterialProperties untouched.
-        RawMesh placed = entry.mesh;
-        if (placed.material.shaderType == WROBJ_SHADER_CUTOUT) {
-            placed.material.shaderType = shaderType;
+        wrobj::MaterialProps material = entry.mesh.material;
+        if (material.shaderType == WROBJ_SHADER_CUTOUT) {
+            material.shaderType = shaderType;
         }
 
         // MaterialProperties equality includes the texture, and the texture can
         // differ per shader type, so carry the resolved handle into the merge key.
-        const int32_t effectiveShader = placed.material.shaderType;
+        const int32_t effectiveShader = material.shaderType;
         const size_t index = static_cast<size_t>(entry.keyIndex) * kShaderTypeCount
                 + static_cast<size_t>(effectiveShader);
         const int32_t handle = index < builder->textureHandleByKeyAndShader.size()
                 ? builder->textureHandleByKeyAndShader[index]
                 : -1;
-        placed.material.textureId = handle;
+        material.textureId = handle;
         // MaterialProperties equals() includes the vertex attribute state, whose
         // colour is null when the MTL carried no Kd. Keeping that distinction in the
         // merge key is what stops two keys with different colour sources collapsing.
         const bool colorIsSet = builder->colorSetByKey[static_cast<size_t>(entry.keyIndex)] != 0;
-        placed.material.hasColor = colorIsSet;
-        placed.material.color = colorIsSet ? builder->colorByKey[static_cast<size_t>(entry.keyIndex)] : 0;
-        placed.material.translucent = effectiveShader == WROBJ_SHADER_TRANSLUCENT
+        material.hasColor = colorIsSet;
+        material.color = colorIsSet ? builder->colorByKey[static_cast<size_t>(entry.keyIndex)] : 0;
+        material.translucent = effectiveShader == WROBJ_SHADER_TRANSLUCENT
                 || effectiveShader == WROBJ_SHADER_TRANSLUCENT_BRIGHT
                 || effectiveShader == WROBJ_SHADER_TRANSLUCENT_GLOWING;
-        placed.material.cutoutHack = effectiveShader == WROBJ_SHADER_CUTOUT_GLOWING;
-        placed.material.writeDepthBuf = effectiveShader != WROBJ_SHADER_TRANSLUCENT_GLOWING;
+        material.cutoutHack = effectiveShader == WROBJ_SHADER_CUTOUT_GLOWING;
+        material.writeDepthBuf = effectiveShader != WROBJ_SHADER_TRANSLUCENT_GLOWING;
 
-        placed.applyTranslation(fx, fy, fz);
-        // ObjModel.addTransformation rotates after translating, so the copy spins
-        // about its own origin at the placed position.
-        if (flipped != 0) {
-            placed.applyRotationY(180.0F);
-        }
-
-        builder->accumulated.append(placed);
+        // ObjModel.addTransformation: a placed copy of the mesh, translated, and
+        // rotated by 180 degrees about Y after translating (so the copy spins about
+        // its own origin at the placed position) when flipped; then RawModel.append
+        // merges it by MaterialProperties. RawModel::appendPlaced is that sequence
+        // in one traversal of the source mesh: no temporary mesh whose vertex
+        // array and index lists were allocated only to be moved from afterwards.
+        builder->accumulated.appendPlaced(entry.mesh, material, fx, fy, fz, flipped != 0);
 
         // RawModel.append creates a bucket on first sight of a material. Record
         // which key each bucket came from so draw records can name their material.
@@ -894,9 +914,52 @@ extern "C" WrObjResult* wr_obj_builder_build(WrObjBuilder* builder) {
     }
     snapshot.generateNormals();
     snapshot.distinct();
-    std::vector<uint8_t> vertexBytes;
-    std::vector<uint32_t> indexBytes;
-    std::vector<WrObjResultDraw> draws;
+
+    // Size every output array up front from the snapshot, then have the result
+    // own the buffers: the vertex and the index data are packed straight into
+    // the memory wr_obj_result_free will release, instead of a std::vector per
+    // buffer that was then copied once more into the result — for a 100k-vertex
+    // model 2.4 MB of vertex data plus the index data beside it, each written
+    // twice and resident twice.
+    size_t vertexByteTotal = 0;
+    size_t indexTotal = 0;
+    size_t drawTotal = 0;
+    int64_t totalVertexCount = 0;
+    int64_t totalFaceCount = 0;
+    for (const RawMesh& mesh : snapshot.meshes) {
+        totalVertexCount += static_cast<int64_t>(mesh.vertices.size());
+        totalFaceCount += static_cast<int64_t>(mesh.faces.size());
+        if (mesh.faces.empty() || mesh.vertices.empty()) {
+            continue;
+        }
+        vertexByteTotal += mesh.vertices.size() * WROBJ_VERTEX_STRIDE;
+        indexTotal += mesh.faces.size() * 3;
+        drawTotal++;
+    }
+    if (drawTotal == 0) {
+        return nullptr;
+    }
+
+    auto* result = static_cast<WrObjResult*>(std::calloc(1, sizeof(WrObjResult)));
+    if (result == nullptr) {
+        return nullptr;
+    }
+    auto* vertexBytes = allocateArray<uint8_t>(vertexByteTotal);
+    auto* indexBytes = allocateArray<uint32_t>(indexTotal);
+    auto* draws = allocateArray<WrObjResultDraw>(drawTotal);
+    if (vertexBytes == nullptr || indexBytes == nullptr || draws == nullptr) {
+        // The lengths are non-zero here (drawTotal > 0 implies both totals > 0),
+        // so a null pointer is a failed allocation, not an empty buffer.
+        std::free(vertexBytes);
+        std::free(indexBytes);
+        std::free(draws);
+        std::free(result);
+        return nullptr;
+    }
+
+    size_t vertexCursor = 0;
+    size_t indexCursor = 0;
+    size_t drawCount = 0;
 
     for (size_t bucket = 0; bucket < snapshot.meshes.size(); bucket++) {
         const RawMesh& mesh = snapshot.meshes[bucket];
@@ -912,62 +975,38 @@ extern "C" WrObjResult* wr_obj_builder_build(WrObjBuilder* builder) {
         draw.keyIndex = bucket < builder->bucketKeyIndex.size()
                 ? builder->bucketKeyIndex[bucket]
                 : -1;
-        draw.vertexOffset = static_cast<int32_t>(vertexBytes.size() / WROBJ_VERTEX_STRIDE);
+        draw.vertexOffset = static_cast<int32_t>(vertexCursor / WROBJ_VERTEX_STRIDE);
         draw.vertexCount = static_cast<int32_t>(mesh.vertices.size());
-        draw.indexOffset = static_cast<int32_t>(indexBytes.size());
+        draw.indexOffset = static_cast<int32_t>(indexCursor); // in indices, see WrObjResultDraw
         draw.indexCount = static_cast<int32_t>(mesh.faces.size() * 3);
-        draws.push_back(draw);
+        draws[drawCount++] = draw;
 
-        std::vector<uint8_t> packed;
-        packVertices(mesh.vertices, packed);
-        vertexBytes.insert(vertexBytes.end(), packed.begin(), packed.end());
+        packVertices(mesh.vertices, vertexBytes + vertexCursor);
+        vertexCursor += mesh.vertices.size() * WROBJ_VERTEX_STRIDE;
 
         for (const Face& face : mesh.faces) {
             for (size_t j = 0; j < 3; j++) {
                 const int32_t index = j < face.vertices.size() ? face.vertices[j] : 0;
-                indexBytes.push_back(static_cast<uint32_t>(index + draw.vertexOffset));
+                indexBytes[indexCursor++] = static_cast<uint32_t>(index + draw.vertexOffset);
             }
         }
     }
 
-    if (draws.empty()) {
-        return nullptr;
-    }
-
-    auto* result = static_cast<WrObjResult*>(std::calloc(1, sizeof(WrObjResult)));
-    if (result == nullptr) {
-        return nullptr;
-    }
-
-    result->vertexDataLength = static_cast<int32_t>(vertexBytes.size());
-    result->vertexData = allocateArray<uint8_t>(vertexBytes.size());
-    if (result->vertexData != nullptr && !vertexBytes.empty()) {
-        std::memcpy(result->vertexData, vertexBytes.data(), vertexBytes.size());
-    }
-
-    result->indexDataLength = static_cast<int32_t>(indexBytes.size() * sizeof(uint32_t));
-    result->indexData = allocateArray<uint32_t>(indexBytes.size());
-    if (result->indexData != nullptr && !indexBytes.empty()) {
-        std::memcpy(result->indexData, indexBytes.data(), indexBytes.size() * sizeof(uint32_t));
-    }
-
-    result->drawCount = static_cast<int32_t>(draws.size());
-    result->drawData = allocateArray<WrObjResultDraw>(draws.size());
-    if (result->drawData != nullptr) {
-        std::memcpy(result->drawData, draws.data(), draws.size() * sizeof(WrObjResultDraw));
-    }
-
-    for (const RawMesh& mesh : snapshot.meshes) {
-        result->totalVertexCount += static_cast<int64_t>(mesh.vertices.size());
-        result->totalFaceCount += static_cast<int64_t>(mesh.faces.size());
-    }
+    result->vertexData = vertexBytes;
+    result->vertexDataLength = static_cast<int32_t>(vertexByteTotal);
+    result->indexData = indexBytes;
+    result->indexDataLength = static_cast<int32_t>(indexTotal * sizeof(uint32_t));
+    result->drawData = draws;
+    result->drawCount = static_cast<int32_t>(drawCount);
+    result->totalVertexCount = totalVertexCount;
+    result->totalFaceCount = totalFaceCount;
 
     // Order-of-magnitude estimate of the Java heap the reference pipeline would
     // have churned through to reach the same buffers: one Vertex plus a pair of
     // Vector3f per final vertex, one Face plus its int[] per final triangle, and a
     // map entry per de-duplication probe. Reported so the saving is measurable
     // rather than asserted.
-    result->estimatedJavaHeapBytes = result->totalVertexCount * 96 + result->totalFaceCount * 48;
+    result->estimatedJavaHeapBytes = totalVertexCount * 96 + totalFaceCount * 48;
 
     return result;
 }

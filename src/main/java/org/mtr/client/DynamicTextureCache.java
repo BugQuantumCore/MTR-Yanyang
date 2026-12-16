@@ -59,10 +59,14 @@ import java.util.function.Supplier;
  */
 public class DynamicTextureCache implements IGui {
 
+        /**
+         * The bundled fonts in glyph-lookup order: the Latin base font (Noto Sans), then
+         * the CJK fonts (see {@link #loadFonts}). Every code point of a string is drawn
+         * with the first font of this list that has a glyph for it, so Simplified-only
+         * characters (们, 这, 说, 场, 换, 轨, …) no longer depend on the system fallback.
+         */
         @Nullable
-        private volatile Font font;
-        @Nullable
-        private volatile Font fontCjk;
+        private volatile Font[] fonts;
 
         private final Object2ObjectLinkedOpenHashMap<String, DynamicResource> dynamicResources = new Object2ObjectLinkedOpenHashMap<>();
         /**
@@ -226,9 +230,8 @@ public class DynamicTextureCache implements IGui {
          * {@link NativeImage}; empty if the fonts have not yet loaded
          */
         public byte[] getTextPixels(String text, int[] dimensions, int maxWidth, int maxHeight, int fontSizeCjk, int fontSize, int padding, @Nullable HorizontalAlignment horizontalAlignment) {
-                final Font textFont = font;
-                final Font textFontCjk = fontCjk;
-                if (maxWidth <= 0 || maxHeight <= 0 || textFont == null || textFontCjk == null) {
+                final Font[] baseFonts = fonts;
+                if (maxWidth <= 0 || maxHeight <= 0 || baseFonts == null || baseFonts.length == 0) {
                         dimensions[0] = 0;
                         dimensions[1] = 0;
                         return new byte[0];
@@ -243,32 +246,30 @@ public class DynamicTextureCache implements IGui {
                         final String[] tempTextSplit = Arrays.stream(IGui.textOrUntitled(text).split("\\|")).filter(textPart -> IGui.isCjk(textPart) == (Config.getClient().getLanguageDisplay() == LanguageDisplay.CJK_ONLY)).toArray(String[]::new);
                         textSplit = tempTextSplit.length == 0 ? defaultTextSplit : tempTextSplit;
                 }
-                final AttributedString[] attributedStrings = new AttributedString[textSplit.length];
-                final int[] textWidths = new int[textSplit.length];
-                final int[] fontSizes = new int[textSplit.length];
+                final int rowCount = textSplit.length;
+                final AttributedString[] attributedStrings = new AttributedString[rowCount];
+                final int[] textWidths = new int[rowCount];
+                final int[] fontSizes = new int[rowCount];
                 final FontRenderContext context = new FontRenderContext(new AffineTransform(), false, false);
                 int width = 0;
                 int height = 0;
 
-                for (int index = 0; index < textSplit.length; index++) {
-                        final int newFontSize = IGui.isCjk(textSplit[index]) || textFont.canDisplayUpTo(textSplit[index]) >= 0 ? fontSizeCjk : fontSize;
+                for (int index = 0; index < rowCount; index++) {
+                        final boolean cjkRow = IGui.isCjk(textSplit[index]) || baseFonts[0].canDisplayUpTo(textSplit[index]) >= 0;
+                        final int newFontSize = cjkRow ? fontSizeCjk : fontSize;
                         attributedStrings[index] = new AttributedString(textSplit[index]);
                         fontSizes[index] = newFontSize;
 
-                        final Font fontSized = textFont.deriveFont(Font.PLAIN, newFontSize);
-                        final Font fontCjkSized = textFontCjk.deriveFont(Font.PLAIN, newFontSize);
+                        // One derived (sized) font per base font per row, not per code point.
+                        final Font[] sizedFonts = new Font[baseFonts.length];
+                        for (int fontIndex = 0; fontIndex < baseFonts.length; fontIndex++) {
+                                sizedFonts[fontIndex] = baseFonts[fontIndex].deriveFont(Font.PLAIN, newFontSize);
+                        }
 
                         for (int characterIndex = 0; characterIndex < textSplit[index].length();) {
                                 final int character = textSplit[index].codePointAt(characterIndex);
                                 final int characterEnd = characterIndex + Character.charCount(character);
-                                final Font newFont;
-                                if (fontSized.canDisplay(character)) {
-                                        newFont = fontSized;
-                                } else if (fontCjkSized.canDisplay(character)) {
-                                        newFont = fontCjkSized;
-                                } else {
-                                        newFont = SystemFontFallback.find(character).deriveFont(Font.PLAIN, newFontSize);
-                                }
+                                final Font newFont = fontFor(sizedFonts, character, newFontSize);
                                 textWidths[index] += newFont.getStringBounds(textSplit[index].substring(characterIndex, characterEnd), context).getBounds().width;
                                 attributedStrings[index].addAttribute(TextAttribute.FONT, newFont, characterIndex, characterEnd);
                                 characterIndex = characterEnd;
@@ -286,7 +287,6 @@ public class DynamicTextureCache implements IGui {
                         }
                 }
 
-                int textOffset = 0;
                 final int imageHeight = Math.min(height, maxHeight);
                 if (width <= 0 || imageHeight <= 0) {
                         dimensions[0] = 0;
@@ -297,18 +297,31 @@ public class DynamicTextureCache implements IGui {
                 final Graphics2D graphics2D = image.createGraphics();
                 graphics2D.setColor(Color.WHITE);
                 graphics2D.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-                for (int index = 0; index < textSplit.length; index++) {
+                int textOffset = 0;
+                for (int index = 0; index < rowCount; index++) {
                         if (oneRow) {
                                 graphics2D.drawString(attributedStrings[index].getIterator(), textOffset, height / LINE_HEIGHT_MULTIPLIER);
                                 textOffset += textWidths[index] + padding;
                         } else {
+                                // Rows are scaled UNIFORMLY to fit: the vertical factor is set by the
+                                // available height, and a row that would overflow the width shrinks
+                                // by the same factor on both axes. The previous anisotropic stretch
+                                // (scaleX = textWidth / textWidths) squeezed long Latin names to a
+                                // fraction of their height and, because CJK glyphs are square, hit
+                                // Chinese text hardest — six-character names rendered at 0.6 of
+                                // their width read as smeared glyphs ("乱码"). An empty row has no
+                                // scale (0/0 used to become a NaN transform).
                                 final float scaleY = (float) imageHeight / height;
                                 final float textWidth = Math.min(maxWidth, textWidths[index] * scaleY);
-                                final float scaleX = textWidth / textWidths[index];
-                                final AffineTransform stretch = new AffineTransform();
-                                stretch.concatenate(AffineTransform.getScaleInstance(scaleX, scaleY));
-                                graphics2D.setTransform(stretch);
-                                graphics2D.drawString(attributedStrings[index].getIterator(), horizontalAlignment.getOffset(0, textWidth - width) / scaleY + padding / scaleX, textOffset + fontSizes[index] + padding / scaleY);
+                                final float scale = textWidths[index] > 0 ? Math.min(scaleY, textWidth / textWidths[index]) : scaleY;
+                                final float drawnWidth = textWidths[index] * scale;
+                                final AffineTransform uniform = new AffineTransform();
+                                uniform.concatenate(AffineTransform.getScaleInstance(scale, scale));
+                                graphics2D.setTransform(uniform);
+                                // getOffset(0, w) yields 0 / -w/2 / -w: negate the slack so LEFT, CENTER and
+                                // RIGHT place the row at the left edge, centred, or at the right edge.
+                                final float xImage = horizontalAlignment.getOffset(0, drawnWidth - width) + padding;
+                                graphics2D.drawString(attributedStrings[index].getIterator(), xImage / scale, textOffset + fontSizes[index] + padding / scale);
                                 textOffset += (int) (fontSizes[index] * LINE_HEIGHT_MULTIPLIER);
                         }
                 }
@@ -322,22 +335,41 @@ public class DynamicTextureCache implements IGui {
         }
 
         /**
+         * The sized font that has a glyph for the code point: the first of the bundled fonts
+         * (Latin first, then the CJK fonts in language order), else a system font that is not
+         * one of Java's logical (composite) fonts — {@code Dialog.canDisplay} answers true for
+         * every character and therefore used to win the search immediately, handing every
+         * Simplified-only character to the platform's composite font, which is a different
+         * typeface on Windows/macOS and has no CJK at all on a bare Linux host (tofu). The
+         * logical font stays the last resort.
+         */
+        private static Font fontFor(Font[] sizedFonts, int codePoint, int fontSize) {
+                for (final Font sizedFont : sizedFonts) {
+                        if (sizedFont.canDisplay(codePoint)) {
+                                return sizedFont;
+                        }
+                }
+                return SystemFontFallback.find(codePoint).deriveFont(Font.PLAIN, fontSize);
+        }
+
+        /**
          * Load one of the bundled TrueType fonts used for dynamic text rendering, retrying a
-         * bounded number of times before falling back to a logical (system) font.
+         * bounded number of times before giving up until the next request.
          *
          * <p>The previous {@code while (font == null)} spin retried forever when the resource
          * was missing ({@code ResourceManagerHelper.readResource} then never invokes its
          * consumer) or corrupt ({@code Font.createFont} throwing on every iteration), wedging
          * the single {@link org.mtr.render.WorkerThread} task loop: dynamic texture generation
          * and occlusion culling stalled permanently behind a 100% CPU error-log flood.
-         * Bounded retries keep the worker alive, and the logical fallback keeps texture
-         * generation working — glyphs the fallback cannot shape render as missing glyphs
-         * rather than hanging the game.</p>
+         * Bounded retries keep the worker alive; a font that still fails returns
+         * {@code null} and is retried by a later generation instead of being replaced by the
+         * logical {@code Dialog} font for the rest of the session.</p>
          *
          * @param fontPath path of the font under the {@code mtr} namespace, e.g. {@code font/noto-sans-semibold.ttf}
          * @param fontName human-readable font name used in log messages
-         * @return the loaded font, or a logical font once every attempt has failed
+         * @return the loaded font, or {@code null} once every attempt has failed (retried later)
          */
+        @Nullable
         private Font loadBundledFont(String fontPath, String fontName) {
                 for (int attempt = 1; attempt <= FONT_LOAD_ATTEMPTS; attempt++) {
                         final Font[] loadedFont = {null};
@@ -353,9 +385,14 @@ public class DynamicTextureCache implements IGui {
                                 return loadedFont[0];
                         }
                 }
-                // Exactly one warning per fallback, not per retry.
-                MTR.LOGGER.warn("Failed to load the {} font for dynamic text rendering after {} attempts; falling back to the {} logical font until the next resource reload", fontName, FONT_LOAD_ATTEMPTS, FALLBACK_LOGICAL_FONT);
-                return Font.decode(FALLBACK_LOGICAL_FONT);
+                // Exactly one warning per failure, not per retry. No fallback font is cached here:
+                // a transient read failure used to latch the logical font until the next reload,
+                // and every plate then rendered in the platform's composite font (tofu on a host
+                // without CJK system fonts). The caller treats null as "not available yet" and
+                // retries on the next generation; the system fallback in {@link #fontFor}
+                // covers individual missing glyphs.
+                MTR.LOGGER.warn("Failed to load the {} font for dynamic text rendering after {} attempts; dynamic text waits for a later retry", fontName, FONT_LOAD_ATTEMPTS);
+                return null;
         }
 
         private DynamicResource getResource(String key, Supplier<@Nullable NativeImage> supplier, DefaultRenderingColor defaultRenderingColor) {
@@ -431,17 +468,58 @@ public class DynamicTextureCache implements IGui {
                 }
         }
 
+        /**
+         * CJK font order for the glyph lookup: Simplified (Noto Serif SC) before Traditional
+         * by default — Simplified characters are shared codepoints in both fonts and the
+         * SC forms are what a Simplified-Chinese client expects — and Traditional first when
+         * the game language is a Traditional Chinese locale (zh_TW / zh_HK / zh_Hant).
+         */
+        private static String[] cjkFontPaths() {
+                final boolean traditional = isTraditionalChineseClient();
+                final String simplified = "font/noto-serif-sc-semibold.ttf";
+                final String traditionalPath = "font/noto-serif-tc-semibold.ttf";
+                final String sans = "font/noto-sans-tc-semibold.ttf";
+                return traditional ? new String[]{traditionalPath, simplified, sans} : new String[]{simplified, traditionalPath, sans};
+        }
+
+        private static boolean isTraditionalChineseClient() {
+                final String languageCode = Minecraft.getInstance().options.languageCode;
+                final String lower = languageCode == null ? "" : languageCode.toLowerCase(java.util.Locale.ROOT);
+                return lower.startsWith("zh") && (lower.contains("tw") || lower.contains("hk") || lower.contains("mo") || lower.contains("hant"));
+        }
+
         private boolean loadFonts(long requestEpoch) {
-                final Font currentFont = font;
-                final Font currentFontCjk = fontCjk;
-                final Font loadedFont = currentFont == null ? loadBundledFont("font/noto-sans-semibold.ttf", "Noto Sans Semibold") : currentFont;
-                final Font loadedFontCjk = currentFontCjk == null ? loadBundledFont("font/noto-serif-tc-semibold.ttf", "Noto Serif TC Semibold") : currentFontCjk;
+                Font[] loadedFonts = fonts;
+                if (loadedFonts == null) {
+                        // Latin base font, then the CJK fonts in language order (SC before TC by
+                        // default). Each missing one is simply skipped: the bundled SC font
+                        // covers every Simplified character the TC font lacks (们 这 说 场 换 轨 …
+                        // are absent from Noto Serif TC), which used to fall through to the
+                        // platform's composite font — mismatched glyph styles on Windows/macOS
+                        // plates and plain tofu on hosts without a CJK system font.
+                        final ObjectArrayList<Font> list = new ObjectArrayList<>();
+                        final String latin = "font/noto-sans-semibold.ttf";
+                        final Font latinFont = loadBundledFont(latin, "Noto Sans Semibold");
+                        if (latinFont != null) {
+                                list.add(latinFont);
+                        }
+                        for (final String path : cjkFontPaths()) {
+                                final Font cjkFont = loadBundledFont(path, path);
+                                if (cjkFont != null) {
+                                        list.add(cjkFont);
+                                }
+                        }
+                        if (list.isEmpty()) {
+                                // Nothing loaded yet: a later generation retries.
+                                return false;
+                        }
+                        loadedFonts = list.toArray(new Font[0]);
+                }
                 synchronized (this) {
                         if (closed || requestEpoch != resourceEpoch) {
                                 return false;
                         }
-                        font = loadedFont;
-                        fontCjk = loadedFontCjk;
+                        fonts = loadedFonts;
                         return true;
                 }
         }
@@ -540,7 +618,10 @@ public class DynamicTextureCache implements IGui {
                         }
                         Font result = DEFAULT_FONT;
                         for (final Font candidate : FONTS) {
-                                if (candidate.canDisplay(codePoint)) {
+                                // Skip the logical (composite) fonts: canDisplay is true for every
+                                // character on them, so they used to short-circuit the search and
+                                // hand every uncovered code point to the platform's composite font.
+                                if (!candidate.isLogical() && candidate.canDisplay(codePoint)) {
                                         result = candidate;
                                         break;
                                 }

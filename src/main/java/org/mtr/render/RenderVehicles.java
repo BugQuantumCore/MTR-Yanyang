@@ -77,10 +77,12 @@ public final class RenderVehicles {
 
                 final boolean canRide = !clientPlayerEntity.isSpectator();
 
-                // Set when the local player is riding any of the iterated vehicles — while riding,
-                // the riding system owns the player's movement, so train collision boxes and the
-                // knockback check are both skipped.
-                final boolean[] ridingAnyVehicle = {false};
+                // Set while the local player is riding any vehicle — the riding system owns the
+                // player's movement, so train collision boxes and the knockback check are both
+                // skipped. Resolved before the loop: deciding it per iterated vehicle used to let
+                // the vehicles iterated before the ridden one register their boxes, which depended
+                // on the map's iteration order. A key-boarding later in the loop still sets it.
+                final boolean[] ridingAnyVehicle = {VehicleRidingMovement.isRidingAnything()};
 
                 if (clientWorld != cachedCollisionLevel) {
                         clear();
@@ -891,12 +893,12 @@ public final class RenderVehicles {
                         // stations. capBlockLightForBeryl clamps the block component while
                         // Beryl drives the frame (a passthrough everywhere else).
                         final ClientLevel clientLevel = minecraftClient.level;
-                        final BlockPos riderBlockPos = BlockPos.containing(
-                                        playerRenderingPositionAndRotation.position.x(),
-                                        playerRenderingPositionAndRotation.position.y() + 1,
-                                        playerRenderingPositionAndRotation.position.z());
-                        final int riderLight = org.mtr.client.VulkanCompat.capBlockLightForBeryl(clientLevel == null ? IGui.DEFAULT_LIGHT
-                                        : LightTexture.pack(clientLevel.getBrightness(LightLayer.BLOCK, riderBlockPos), clientLevel.getBrightness(LightLayer.SKY, riderBlockPos)));
+                        // While the local player rides, the rendering position is camera-relative (the
+                        // anti-shake offset); the world-coordinate light is the ridden car's own sample.
+                        final int riderLightRaw = offsetVector != null && ridingCarPositionAndRotation != null
+                                        ? ridingCarPositionAndRotation.light
+                                        : PositionAndRotation.getLight(playerRenderingPositionAndRotation.position.x(), playerRenderingPositionAndRotation.position.y() + 1, playerRenderingPositionAndRotation.position.z());
+                        final int riderLight = org.mtr.client.VulkanCompat.capBlockLightForBeryl(riderLightRaw);
 
                         // Render player
                         MainRenderer.scheduleRender(QueuedRenderLayer.INTERIOR, (matrixStack, vertexConsumer, offset) -> {

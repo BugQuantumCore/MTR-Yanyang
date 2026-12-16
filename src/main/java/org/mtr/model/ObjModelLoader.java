@@ -42,6 +42,9 @@ import java.util.function.Function;
  */
 public final class ObjModelLoader extends ModelLoaderBase {
 
+	/** Shared constant: one Color per vertex of every MTL-less face was pure allocation churn. */
+	private static final Color WHITE_COLOR = new Color(0xFF, 0xFF, 0xFF, 0xFF);
+
 	public ObjModelLoader(ResourceLocation defaultTexture) {
 		super(defaultTexture, VertexFormat.Mode.TRIANGLES);
 	}
@@ -75,8 +78,13 @@ public final class ObjModelLoader extends ModelLoaderBase {
 					// reply without any group means the native build failed (timeout,
 					// queue overflow, native error): fall through to the javagl parse
 					// so the model still renders instead of silently vanishing.
+					// Beryl's shader pipeline must shade the Java GL models: a natively
+					// parsed document has NO GL vertex buffer (only the native mesh), and
+					// the Beryl owner flip is followed by a full reload that would
+					// rebuild every OBJ model natively again — invisible for the rest
+					// of the session. Under Beryl the (dual-path) javagl parse is used.
 					boolean handledNatively = false;
-					if (org.mtr.nativeobj.NativeRuntime.isActive()) {
+					if (org.mtr.nativeobj.NativeRuntime.isActive() && !org.mtr.client.VulkanCompat.isBerylActive()) {
 						final List<String[]> mtlFiles = new ObjectArrayList<>();
 						for (final String mtlFileName : sourceMtlFileNames(objString)) {
 							try {
@@ -192,7 +200,7 @@ public final class ObjModelLoader extends ModelLoaderBase {
 		final FloatTuple normal = obj.getNormal(face.getNormalIndex(faceVertexIndex));
 		return new StoredVertexData(
 			vertex.getX(), vertex.getY(), vertex.getZ(),
-			color == null ? new Color(0xFF, 0xFF, 0xFF, 0xFF) : color,
+			color == null ? WHITE_COLOR : color,
 			uv.getX(), flipTextureV ? 1 - uv.getY() : uv.getY(),
 			normal.getX(), normal.getY(), normal.getZ()
 		);

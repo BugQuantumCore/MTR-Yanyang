@@ -11,6 +11,7 @@ import org.mtr.core.data.StationExit;
 import org.mtr.core.operation.UpdateDataRequest;
 import org.mtr.core.tool.Utilities;
 import org.mtr.generated.lang.TranslationProvider;
+import org.mtr.resource.SignResource;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectImmutableList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
@@ -125,16 +126,23 @@ public final class StationScreen extends NameColorDataScreenBase<Station> {
 
 		editExitButton.onClick(() -> {
 			if (editingStationExit != null) {
-				final String newName = stationExitParentTextInput.getText();
-				final String newDestination = stationExitDestinationTextInput.getText();
+				// Trimmed and NFKC-normalised like the exit sign compares them: a trailing space
+				// typed into "A " produced a blank sub-part, and "Ａ" a second "A" exit —
+				// both drew as a duplicated identifier on the sign.
+				final String newName = SignResource.normaliseExitName(stationExitParentTextInput.getText());
+				final String newDestination = stationExitDestinationTextInput.getText().trim();
 
 				if (editingStationExit.index >= 0) {
-					// Existing exit
-					final ObjectArrayList<String> existingDestinations = findOrCreateExit(editingStationExit.name).getDestinations();
-					if (editingStationExit.name.equals(newName)) {
-						existingDestinations.set(editingStationExit.index, newDestination);
+					// Existing exit — when the exit it belonged to no longer exists (another
+					// edit removed it meanwhile), treat the destination as new instead of
+					// indexing into a freshly created empty list.
+					final StationExit existingExit = findExit(editingStationExit.name);
+					if (existingExit == null || editingStationExit.index >= existingExit.getDestinations().size()) {
+						findOrCreateExit(newName).getDestinations().add(newDestination);
+					} else if (editingStationExit.name.equals(newName)) {
+						existingExit.getDestinations().set(editingStationExit.index, newDestination);
 					} else {
-						existingDestinations.remove(editingStationExit.index);
+						existingExit.getDestinations().remove(editingStationExit.index);
 						findOrCreateExit(newName).getDestinations().add(newDestination);
 					}
 				} else {
@@ -230,11 +238,20 @@ public final class StationScreen extends NameColorDataScreenBase<Station> {
 		}
 	}
 
-	private StationExit findOrCreateExit(String name) {
+	@Nullable
+	private StationExit findExit(String name) {
 		for (final StationExit stationExit : data.getExits()) {
-			if (stationExit.getName().equals(name)) {
+			if (SignResource.normaliseExitName(stationExit.getName()).equals(name)) {
 				return stationExit;
 			}
+		}
+		return null;
+	}
+
+	private StationExit findOrCreateExit(String name) {
+		final StationExit existing = findExit(name);
+		if (existing != null) {
+			return existing;
 		}
 
 		final StationExit stationExit = new StationExit();

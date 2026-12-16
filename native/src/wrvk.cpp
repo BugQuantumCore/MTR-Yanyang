@@ -23,14 +23,6 @@ void* h2p(uint64_t handle) {
         return reinterpret_cast<void*>(static_cast<uintptr_t>(handle));
 }
 
-VkDevice devH(uint64_t handle) {
-        return static_cast<VkDevice>(h2p(handle));
-}
-
-VkPhysicalDevice physH(uint64_t handle) {
-        return static_cast<VkPhysicalDevice>(h2p(handle));
-}
-
 VkBuffer bufH(uint64_t handle) {
         return static_cast<VkBuffer>(h2p(handle));
 }
@@ -57,14 +49,6 @@ VkRenderPass renderPassH(uint64_t handle) {
 
 VkShaderModule shaderModuleH(uint64_t handle) {
         return static_cast<VkShaderModule>(h2p(handle));
-}
-
-VkPipeline pipelineH(uint64_t handle) {
-        return static_cast<VkPipeline>(h2p(handle));
-}
-
-VkCommandBuffer commandBufferH(uint64_t handle) {
-        return static_cast<VkCommandBuffer>(h2p(handle));
 }
 
 VkImage imageH(uint64_t handle) {
@@ -196,7 +180,18 @@ struct WrvkRecorder::Impl {
                 uint8_t kd[4]{255, 255, 255, 255}; // material diffuse colour (v2)
         };
         std::unordered_map<const void*, MeshGpu> gpuByMesh;
-        std::unordered_map<uint32_t, const void*> meshIdToPtr;
+        // meshId -> the GPU record it is bound to. Besides the owning mesh
+        // address (what freeMesh needs to find the shared gpuByMesh entry) the
+        // id entry caches the ADDRESS of that entry, so the per-item loop in
+        // recordFrame needs one lookup instead of two chained ones. The address
+        // is stable: unordered_map keeps its nodes put across rehashes, and the
+        // id entry never outlives the gpu entry it points to (freeMesh erases
+        // the id first; destroyAll clears both).
+        struct MeshRef {
+                const void* meshPtr{nullptr};
+                MeshGpu* gpu{nullptr};
+        };
+        std::unordered_map<uint32_t, MeshRef> meshIdToPtr;
 
         // -----------------------------------------------------------------
         // Native texture pool (v2). Java uploads RGBA8 pixels once per
@@ -492,21 +487,26 @@ struct WrvkRecorder::Impl {
         }
 
         // record the pending pool uploads on this frame's command buffer;
-        // keys that cannot be processed yet (staging not mapped) stay pending
+        // keys that cannot be processed yet (staging not mapped) stay pending.
+        // The order list is compacted in place (stable: surviving keys keep
+        // their upload order) so a flush allocates nothing; the old version
+        // built a second vector and swapped it in.
         void flushPendingTextureUploads(uint64_t cmd) {
                 if (pendingTextureOrder.empty()) {
                         return;
                 }
-                std::vector<uint32_t> remaining;
-                remaining.reserve(pendingTextureOrder.size());
-                for (uint32_t key : pendingTextureOrder) {
+                std::vector<uint32_t>& order = pendingTextureOrder;
+                size_t kept = 0;
+                const size_t count = order.size();
+                for (size_t i = 0; i < count; i++) {
+                        const uint32_t key = order[i];
                         const auto it = textures.find(key);
                         if (it == textures.end() || !it->second.pendingUpload) {
                                 continue; // freed / already flushed duplicate
                         }
                         TextureGpu& texture = it->second;
                         if (texture.stagingMapped == nullptr) {
-                                remaining.push_back(key); // not ready yet — leave pending
+                                order[kept++] = key; // not ready yet — leave pending
                                 continue;
                         }
                         const bool reupload = texture.everUploaded;
@@ -559,7 +559,9 @@ struct WrvkRecorder::Impl {
                         texture.pendingUpload = false;
                         texture.everUploaded = true;
                 }
-                pendingTextureOrder.swap(remaining);
+                // Shrink to the survivors; the capacity stays, so the list
+                // never re-allocates during a session's re-uploads either.
+                order.resize(kept);
         }
 };
 
@@ -814,7 +816,7 @@ bool WrvkRecorder::uploadMesh(uint32_t meshId, const wrx::GpuMesh& mesh, const u
         }
         const void* meshPtr = &mesh;
         const auto existing = impl_->meshIdToPtr.find(meshId);
-        if (existing != impl_->meshIdToPtr.end() && existing->second == meshPtr) {
+        if (existing != impl_->meshIdToPtr.end() && existing->second.meshPtr == meshPtr) {
                 return true; // re-upload of the same pair
         }
         auto gpuIt = impl_->gpuByMesh.find(meshPtr);
@@ -847,7 +849,7 @@ bool WrvkRecorder::uploadMesh(uint32_t meshId, const wrx::GpuMesh& mesh, const u
         if (kd != nullptr) {
                 std::memcpy(gpuIt->second.kd, kd, sizeof(gpuIt->second.kd));
         }
-        impl_->meshIdToPtr[meshId] = meshPtr;
+        impl_->meshIdToPtr[meshId] = Impl::MeshRef{meshPtr, &gpuIt->second};
         gpuIt->second.refs++;
         return true;
 }
@@ -858,7 +860,7 @@ void WrvkRecorder::freeMesh(uint32_t meshId) {
         if (idIt == impl_->meshIdToPtr.end()) {
                 return;
         }
-        const void* meshPtr = idIt->second;
+        const void* meshPtr = idIt->second.meshPtr;
         impl_->meshIdToPtr.erase(idIt);
         const auto gpuIt = impl_->gpuByMesh.find(meshPtr);
         if (gpuIt == impl_->gpuByMesh.end()) {
@@ -1029,6 +1031,12 @@ static void stageBlendConfig(uint32_t stage, bool& blend, bool& cullOff, bool& d
 }
 
 bool WrvkRecorder::recordFrame(const wrx::FrameHeader& header, const uint8_t* externals, const uint8_t* items) {
+        // The lock spans the whole pass on purpose: the per-item loop walks the
+        // id/texture tables by reference (Impl::MeshRef, TexSetEntry), so a
+        // concurrent uploadMesh/freeMesh must not run mid-pass. It is never
+        // contended in practice — every caller already holds the domain mutex
+        // (wrcore_record_frame and the build handlers), which serialises the
+        // poller against the render thread.
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (!impl_->hostReady || header.cmdBuffer == 0 || header.renderPass == 0) {
                 return false;
@@ -1197,8 +1205,13 @@ bool WrvkRecorder::recordFrame(const wrx::FrameHeader& header, const uint8_t* ex
         const uint64_t slot = frameIndex % UBO_SLOTS;
         float* ubo = reinterpret_cast<float*>(static_cast<uint8_t*>(impl_->uboMapped) + slot * impl_->uboStride);
         {
+                // Written straight into the mapped ring; the 128 bytes are
+                // fully covered by the copies below except for the std140
+                // padding between fogEnd and light0 (offsets 88..96), so only
+                // that is zeroed — the old version memset the whole block and
+                // then overwrote 120 of its 128 bytes every frame.
                 uint8_t* raw = reinterpret_cast<uint8_t*>(ubo);
-                std::memset(raw, 0, UBO_BYTES);
+                std::memset(raw + UBO_FOG_END_OFF + sizeof(float), 0, UBO_LIGHT0_OFF - (UBO_FOG_END_OFF + sizeof(float)));
                 std::memcpy(raw + UBO_P_OFF, header.projection, sizeof(header.projection));
                 std::memcpy(raw + UBO_FOG_COLOR_OFF, header.fogColor, sizeof(header.fogColor));
                 std::memcpy(raw + UBO_FOG_START_OFF, &header.fogStart, sizeof(float));
@@ -1249,18 +1262,33 @@ bool WrvkRecorder::recordFrame(const wrx::FrameHeader& header, const uint8_t* ex
         float lastNormal[12]{};
         bool haveTransform = false;
         bool anyDrawn = false;
+        // One-entry mesh cache: consecutive items of a single-material model
+        // repeat the meshId, and trains place the same carriage many times in a
+        // row, so most items skip even the single id lookup.
+        uint32_t lastMeshId = 0;
+        const Impl::MeshGpu* lastMesh = nullptr;
 
         for (uint32_t i = 0; i < header.itemCount; i++) {
                 const auto* item = reinterpret_cast<const wrx::FrameItem*>(items + static_cast<size_t>(i) * sizeof(wrx::FrameItem));
-                const auto ptrIt = impl_->meshIdToPtr.find(item->meshId);
-                if (ptrIt == impl_->meshIdToPtr.end() || item->stage >= STAGE_COUNT) {
+                if (item->stage >= STAGE_COUNT) {
                         continue;
                 }
-                const auto gpuIt = impl_->gpuByMesh.find(ptrIt->second);
-                if (gpuIt == impl_->gpuByMesh.end()) {
+                // ONE hash lookup per item (the id entry carries the GPU
+                // record's address, see Impl::MeshRef); the old version chained
+                // meshIdToPtr and gpuByMesh, hashing a pointer per item.
+                const Impl::MeshGpu* mesh = (item->meshId == lastMeshId) ? lastMesh : nullptr;
+                if (mesh == nullptr) {
+                        const auto refIt = impl_->meshIdToPtr.find(item->meshId);
+                        if (refIt != impl_->meshIdToPtr.end()) {
+                                mesh = refIt->second.gpu;
+                                lastMeshId = item->meshId;
+                                lastMesh = mesh;
+                        }
+                }
+                if (mesh == nullptr) {
                         continue;
                 }
-                const Impl::MeshGpu& gpu = gpuIt->second;
+                const Impl::MeshGpu& gpu = *mesh;
 
                 auto& texture = impl_->textureEntry(item->textureKey, generation);
                 if (texture.generation != generation || texture.view == 0) {

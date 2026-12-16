@@ -30,13 +30,20 @@ import org.mtr.tool.Drawing;
 import org.mtr.tool.GuiHelper;
 
 import java.awt.*;
-import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 
-	private String cachedText = "";
-	private long cachedTextTimeout;
+	/**
+	 * Display text per vehicle id. {@code ModelPropertiesPart} is built once per model and
+	 * shared by every vehicle using it, so a single cache slot used to be overwritten by each
+	 * train in turn — two trains on different routes flipped each other's destination text
+	 * every refresh. Bounded: vehicle ids come and go over a long session.
+	 */
+	private record CachedText(String text, long timeout) {
+	}
+	private static final int MAX_CACHED_TEXT_VEHICLES = 64;
+	private final ConcurrentHashMap<Long, CachedText> cachedTexts = new ConcurrentHashMap<>();
 
 	private final ObjectArrayList<PartDetails> partDetailsList = new ObjectArrayList<>();
 	private final ObjectArrayList<DisplayPartDetails> displayPartDetailsList = new ObjectArrayList<>();
@@ -184,49 +191,6 @@ public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 					break;
 			}
 		}));
-	}
-
-	/**
-	 * Extends the car-space bounds with the geometry of this part's model groups at every
-	 * placement of its position definitions. The mapping is exactly the one {@link #addBox}
-	 * gives the floors and doorways of the same placement: the Blockbench element box is the
-	 * negated model-space corner, which in stored-vertex terms is
-	 * {@code (-vertexX, vertexY, -vertexZ)}, and {@code addBox} applied to it yields
-	 * {@code X = multiplier * -vertexX + positionX},
-	 * {@code Y = vertexY + positionY + modelYOffset},
-	 * {@code Z = multiplier * vertexZ + positionZ}. The result therefore sits in the frame the
-	 * riding floors, the doorways and the gangway positions use, which is what the collision
-	 * hull built from it must line up with.
-	 *
-	 * @param bounds out-parameter: {@code {minX, minY, minZ, maxX, maxY, maxZ}} in car space
-	 */
-	public void extendCarBounds(ConcurrentHashMap<String, NewOptimizedModelGroup> nameToNewOptimizedModelGroup, PositionDefinitions positionDefinitionsObject, double modelYOffset, double[] bounds) {
-		names.forEach(name -> {
-			final NewOptimizedModelGroup newOptimizedModelGroup = nameToNewOptimizedModelGroup.get(name);
-			if (newOptimizedModelGroup == null) {
-				return;
-			}
-
-			final double[] partBounds = new double[6];
-			if (!newOptimizedModelGroup.vertexBounds(partBounds)) {
-				return;
-			}
-
-			positionDefinitions.forEach(positionDefinitionName -> positionDefinitionsObject.getPositionDefinition(positionDefinitionName, (positions, positionsFlipped) -> iteratePositions(positions, positionsFlipped, (positionX, positionY, positionZ, flipped) -> {
-				final double multiplier = flipped ? -1 : 1;
-				// Same as addBox: X = multiplier * -vertexX + positionX, Y = vertexY + positionY + modelYOffset, Z = multiplier * vertexZ + positionZ.
-				final double x1 = -multiplier * partBounds[3] + positionX;
-				final double x2 = -multiplier * partBounds[0] + positionX;
-				final double z1 = multiplier * partBounds[2] + positionZ;
-				final double z2 = multiplier * partBounds[5] + positionZ;
-				bounds[0] = Math.min(bounds[0], Math.min(x1, x2));
-				bounds[1] = Math.min(bounds[1], partBounds[1] + positionY + modelYOffset);
-				bounds[2] = Math.min(bounds[2], Math.min(z1, z2));
-				bounds[3] = Math.max(bounds[3], Math.max(x1, x2));
-				bounds[4] = Math.max(bounds[4], partBounds[4] + positionY + modelYOffset);
-				bounds[5] = Math.max(bounds[5], Math.max(z1, z2));
-			})));
-		});
 	}
 
 	public void renderDisplay(StoredMatrixTransformations storedMatrixTransformations, ModelDisplayPart modelDisplayPart, VehicleExtension vehicle, int carNumber, int[] scrollingDisplayIndexTracker, boolean fromResourcePackCreator) {
@@ -446,7 +410,8 @@ public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 
 	private String formatText(Vehicle vehicle) {
 		final long millis = System.currentTimeMillis();
-		if (cachedTextTimeout < millis) {
+		final CachedText cached = cachedTexts.get(vehicle.getId());
+		if (cached == null || cached.timeout() < millis) {
 			final String destination = getOrDefault(vehicle.vehicleExtraData.getThisRouteDestination(), vehicle.vehicleExtraData.getNextRouteDestination(), vehicle.vehicleExtraData.getPreviousRouteDestination(), displayDefaultText, vehicle);
 			final String routeNumber = getOrDefault(vehicle.vehicleExtraData.getThisRouteNumber(), vehicle.vehicleExtraData.getNextRouteNumber(), vehicle.vehicleExtraData.getPreviousRouteNumber(), displayDefaultText, vehicle);
 			final String routeName = getOrDefault(routeNumber + " ", routeNumber, "") + getOrDefault(vehicle.vehicleExtraData.getThisRouteName(), vehicle.vehicleExtraData.getNextRouteName(), vehicle.vehicleExtraData.getPreviousRouteName(), displayDefaultText, vehicle);
@@ -495,11 +460,13 @@ public final class ModelPropertiesPart extends ModelPropertiesPartSchema {
 			for (final String displayOption : displayOptions) {
 				newText = EnumHelper.valueOf(DisplayOption.NONE, displayOption).format(newText);
 			}
-			cachedText = newText;
-			cachedTextTimeout = millis + new Random().nextInt(500) + 1000;
+			if (cachedTexts.size() >= MAX_CACHED_TEXT_VEHICLES) {
+				cachedTexts.clear();
+			}
+			cachedTexts.put(vehicle.getId(), new CachedText(newText, millis + java.util.concurrent.ThreadLocalRandom.current().nextInt(500) + 1000));
 			return newText;
 		} else {
-			return cachedText;
+			return cached.text();
 		}
 	}
 

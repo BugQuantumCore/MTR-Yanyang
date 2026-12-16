@@ -131,6 +131,7 @@ public final class BakedRailRenderer implements IGui {
         private static final Reference2ObjectOpenHashMap<Rail, BakedRail> BAKED = new Reference2ObjectOpenHashMap<>();
         private static final ReferenceOpenHashSet<Rail> UNBAKEABLE = new ReferenceOpenHashSet<>();
         private static final Object2ObjectOpenHashMap<BatchKey, Batch> BATCHES = new Object2ObjectOpenHashMap<>();
+        private static final ObjectArrayList<Batch> READY_BATCHES = new ObjectArrayList<>();
         private static int totalBakedVertices;
         private static long frameCounter;
         private static long capBackoffUntilFrame;
@@ -223,20 +224,36 @@ public final class BakedRailRenderer implements IGui {
                 // visible in one pass; batches whose bounds fail the frustum test in
                 // endFrame simply draw nothing, and with them only the off-screen regions
                 // of this rail.
-                final ObjectArrayList<Batch> readyBatches = new ObjectArrayList<>();
+                // Shared scratch (render thread only; cleared on every return path): the
+                // list was allocated per rail per frame.
+                READY_BATCHES.clear();
                 for (final var cellEntry : baked.bucketsByCell.long2ObjectEntrySet()) {
                         for (final Bucket bucket : cellEntry.getValue().keySet()) {
                                 final Batch batch = batchFor(cellEntry.getLongKey(), bucket);
                                 if (batch.model == null || !batch.included.contains(rail)) {
                                         return false;
                                 }
-                                readyBatches.add(batch);
+                                READY_BATCHES.add(batch);
                         }
                 }
-                for (int i = 0; i < readyBatches.size(); i++) {
-                        readyBatches.get(i).visibleRailsThisFrame++;
+                for (int i = 0; i < READY_BATCHES.size(); i++) {
+                        READY_BATCHES.get(i).visibleRailsThisFrame++;
                 }
-                return !readyBatches.isEmpty();
+                return !READY_BATCHES.isEmpty();
+        }
+
+        /**
+         * Marks the bake of {@code rail} as used this frame without drawing it: {@link #render}
+         * only runs for rails in their {@code NORMAL} state, so while the player holds a rail
+         * tool (every rail drawn coloured / flashing through the dynamic path) no bake was
+         * touched and the stale eviction in {@link #endFrame} dropped them all after
+         * {@value #STALE_FRAMES} — a full re-walk and re-bake of every visible rail on holster.
+         */
+        public static void touch(Rail rail) {
+                final BakedRail baked = BAKED.get(rail);
+                if (baked != null) {
+                        baked.lastUsedFrame = frameCounter;
+                }
         }
 
         /**
@@ -254,6 +271,19 @@ public final class BakedRailRenderer implements IGui {
                 int rechecks = 0;
 
                 try (final ProfilerSection ignored = ProfilerSection.push("mtr.railBakeEndFrame")) {
+                        // Rails marked unbakeable (model still building, cap) are revisited when
+                        // their data changes; a Rail instance the client data no longer holds
+                        // (track edited, world unloaded) is dropped here so the set cannot
+                        // retain stale rails until the next invalidate.
+                        final var unbakeableIterator = UNBAKEABLE.iterator();
+                        while (unbakeableIterator.hasNext()) {
+                                final Rail rail = unbakeableIterator.next();
+                                final RailWrapper railWrapper = MinecraftClientData.getInstance().railWrapperList.get(rail.getHexId());
+                                if (railWrapper == null || railWrapper.getRail() != rail) {
+                                        unbakeableIterator.remove();
+                                }
+                        }
+
                         final var iterator = BAKED.reference2ObjectEntrySet().iterator();
                         while (iterator.hasNext()) {
                                 final var entry = iterator.next();
@@ -303,6 +333,27 @@ public final class BakedRailRenderer implements IGui {
                                 }
                         }
 
+                        // A batch whose every rail was removed (edits, unloaded regions) is
+                        // dropped here with its buffers once it has stayed empty for a
+                        // while; until this existed the empty Batch objects stayed in the
+                        // map and were scanned every frame. A freshly created batch (its
+                        // recorders fill first, rebuild publishes included/model later) is
+                        // empty too, hence the grace of STALE_FRAMES.
+                        final var batchIterator = BATCHES.values().iterator();
+                        while (batchIterator.hasNext()) {
+                                final Batch batch = batchIterator.next();
+                                if (batch.model == null && batch.included.isEmpty()) {
+                                        if (batch.emptySinceFrame == 0) {
+                                                batch.emptySinceFrame = frameCounter;
+                                        } else if (frameCounter - batch.emptySinceFrame > STALE_FRAMES) {
+                                                batch.close();
+                                                batchIterator.remove();
+                                        }
+                                } else {
+                                        batch.emptySinceFrame = 0;
+                                }
+                        }
+
                         int rebuilds = 0;
                         for (final Batch batch : BATCHES.values()) {
                                 if (!batch.dirty) {
@@ -326,7 +377,9 @@ public final class BakedRailRenderer implements IGui {
                         for (final Batch batch : BATCHES.values()) {
                                 if (batch.visibleRailsThisFrame > 0 && batch.model != null) {
                                         if (batch.aabb == null || BlockEntityRenderCulling.isVisible(clientWorld, batch.aabb)) {
-                                                MainRenderer.renderModel(batch.models, batch.transform, 15);
+                                                // Every vertex of a batch carries its own baked light; the instance value
+                                                // only matters on the native path, which samples the batch position.
+                                                MainRenderer.renderModel(batch.models, batch.transform, LightTexture.FULL_BRIGHT);
                                                 statDrawnBatches++;
                                         } else {
                                                 statCulledBatches++;
@@ -631,7 +684,9 @@ public final class BakedRailRenderer implements IGui {
                                         }
                                 }
                                 forEachSegment(rail, railResource.getRepeatInterval(), 0, 0, (blockPos, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, tiltAngle) -> {
-                                        final int light = clientWorld.getMaxLocalRawBrightness(blockPos);
+                                        // Packed block/sky light so the baked model segments darken at
+                                        // night like the flat rail surface beside them.
+                                        final int light = LightTexture.pack(clientWorld.getBrightness(LightLayer.BLOCK, blockPos), clientWorld.getBrightness(LightLayer.SKY, blockPos));
                                         lights.add(light);
                                         if (baker != null) {
                                                 final double differenceX = x3 - x1;
@@ -724,6 +779,8 @@ public final class BakedRailRenderer implements IGui {
                 private AABB aabb;
                 private int vertexCount;
                 private boolean dirty = true;
+                /** Frame since which the batch has had neither a model nor an included rail (0 = not empty). */
+                private long emptySinceFrame;
                 private int visibleRailsThisFrame;
 
                 private Batch(BatchKey key, Vec3 anchor) {

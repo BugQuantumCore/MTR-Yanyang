@@ -4,6 +4,40 @@ Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previousl
 
 ## 未发布（基于 yanyang.23）
 
+- **列车、电梯与 3D 轨道模型在夜晚 / 隧道中不再高亮（真实方块光照）**：原版 4.1 的模型绘制把「方块光与天空光的较大者」这一个 0–15 标量作为颜色乘数，叠在顶点里烘焙的「全亮」光照贴图坐标上——天空光在夜晚会随时间变暗，但标量不知道光来自哪一路，露天下列车采样到天空光 15 就按全亮绘制，午夜的车体仍是白天亮度；光影包则直接把顶点里烘焙的方块光 15 当成满级火把光。现在：
+  - `PositionAndRotation#light`（列车、转向架、电梯）与 3D 轨道模型改为真正的 `LightTexture.pack(blockLight, skyLight)`，所有渲染路径（纯 OpenGL、VulkanMod / Beryl 合批重放、Radiance 捕获重放、电梯 `ModelPart` 四边形）都拿到真实的方块 / 天空光分量，光照贴图按时间变暗，光影包按真实光计算。
+  - 纯 OpenGL 的静态顶点缓冲不能逐实例改变光照，`EXTERIOR` 阶段的每个实例改用「按打包光照缓存」的静态缓冲变体（`NewOptimizedModel#lightVariant`）：每个不同的光照值把保留的顶点流重放一次并缓存，之后每帧只是一次 VBO 绑定；每模型最多 4 个变体、全局 64 MiB 预算、每帧最多 16 次构建，超出的实例当帧退回全亮缓冲 + 颜色变暗。自发光阶段（灯、内部、显示屏）不变。
+  - 原生 Vulkan 管线没有光照贴图，实例亮度改用原版 `Level#getMaxLocalRawBrightness` 的标量缩减 `max(block, sky − skyDarken)`：夜晚与隧道里随之变暗；烘焙轨道批次按实例位置采样。
+  - Beryl 下合批重放沿用乘客的方块光上限（`VulkanCompat#capBlockLightForBeryl`），站台满级方块光下不再是信标。
+  - 修复骑乘玩家在相对（相机）渲染坐标下采样到错误位置的光照（改为车厢自身光照）。
+- **站名牌 / PIDS / 路线图乱码与中文缺失**：
+  - 动态贴图的字形来源只有 Noto Sans + Noto Serif **TC**，而 TC 字体不含 们/这/说/场/换/轨 等简体字，这些字落到系统回退——`SystemFontFallback` 跳不过 `Dialog` 逻辑字体（`canDisplay` 对所有字符为真），于是简体字用平台复合字体（Windows/macOS 上与 Noto 混排、Linux 上是方块 / 乱码）。现在按码点在捆绑字体列表里找：Noto Sans → Noto Serif SC → Noto Serif TC → Noto Sans TC（繁体中文客户端把 TC 放前）；系统字体回退跳过逻辑字体；捆绑字体读取失败不再闩锁到 `Dialog`，等待下次重试。
+  - 文字过宽时不再横向压扁（6 字站名被压到 0.62 倍宽、27 字英文压到 0.5 倍，CJK 方块字最先糊成一团）：改为等比缩放，每行按水平对齐居中 / 靠右；空行的 0/0 NaN 变换修复。
+  - 列车滚动显示屏的点阵文字以 24 px 光栅、每点一个像素、50% 阈值采样，细于半个点的笔画（線/體/鹽，甚至「火车东站」）整体消失而拉丁字母仍然可读。现在以 2× 分辨率光栅化并按 2×2 覆盖率平均、25% 阈值点亮点。
+- **指示牌出站口标识重叠与中文缺失**：
+  - 出口名现在 trim + NFKC 归一化：输入成「A 」的出口原先以空白子部分被当作子出口再次列出，牌上出现两块「A」；「 A」产生空白标识；全角「Ａ」与「A」成了两个出口。同名子出口只列一次（导入 / 旧数据）；`StationScreen` 的输入同样归一化。
+  - 聚合出口（标识「A」）的目的地先把车站自身名为「A」的出口排在前面：此前取遍历顺序的第一个目的地，排在前面、只有英文的「A1」让「A」牌只显示英文、双语主出口的中文从未显示。渲染时优先取带「|」的多语言目的地。
+  - 标识与子编号的宽度改用指示牌自己的字体测量（原按原版字体测量、按 Noto 绘制，宽字形会挤到子编号）。
+  - `serializeExit` 对 ≤8 个 Latin-1 字符 / ≤4 个任意字符的名字保持历史编码（旧 NBT 选择仍有效），更长的名字改为 FNV-1a 哈希（此前超过 8 字符的名字头部被丢弃、字节互相覆盖，「North Exit 1」与「South Exit 1」是同一个 id，选中一个即两个同时画出）。
+  - `getStationExits` 按 1 s 缓存；新增 `SignResource#clearCaches`，断开连接 / 切换维度时清空站名牌缓存（此前同坐标的牌子会继续渲染上一个世界的车站 / 站台数据）。
+- **全仓审查修复**：
+  - NeoForge 1.21.4：方块贴图集自 1.21.2 起改名 `block_textures.png`，`ModEventBusClient` 仍匹配 `blocks.png`，`CustomResourceLoader.reload()` 从未触发——1.21.4 NeoForge 下不加载任何载具 / 标牌 / 轨道。改为与 `InventoryMenu.BLOCK_ATLAS` 比较。
+  - 碰撞箱：车体包围盒原先按地板 / 门位的 `addBox` 映射重算，而该映射与网格顶点的实际摆放并不一致（离中心摆放的部件会镜像到车体另一端）。现从车辆实际绘制的网格分组读取顶点包围盒（`NewOptimizedModelGroup#vertexBounds`），壳体与屏幕上的车体一致；仍按车辆声明包络夹取。
+  - 红石驱动的双面信号机只封锁正面轨道：`checkForRedstoneUpdate` 在循环内被第一面启动冷却，第二面的 id 永远被拒；移到循环之后。
+  - Beryl 切换后 OBJ 模型消失：原生解析的 OBJ 没有 GL 顶点缓冲，切换后的重载再次把它们原生重建；Beryl 激活时改走（双路径的）javagl 解析。
+  - Beryl 过渡窗口把骑乘玩家踢下列车：窗口期间没有 `movePlayer`，骑乘冷却 5 帧后判定「没有在骑乘」。`VehicleRidingMovement#setRenderPaused` 暂停冷却。
+  - 翻车 / 碰撞判定不再依赖载具遍历顺序（`ridingAnyVehicle` 之前由「被骑的载具是否已遍历到」决定）。
+  - `NewOptimizedModel`：专用上传 `Tesselator`（发射器在顶点中途抛出时 1.21.1 的 `BufferBuilder#build` 会先抛出而不复位，原版共享 Tesselator 从此带着半个顶点；现在失败时换新）；`appendCapturedAsQuads` 复位 `translationOnly`（之前一次平移重放后下一次 OBJ 合批会带着区域锚点偏移）；`releaseAll()` 连同光照变体一起关闭缓冲。
+  - `BakedRailRenderer`：手持轨道工具时保持烘焙存活（原先 10–30 秒不绘制即全部淘汰，收起工具后整片重烘焙）；空批次 600 帧后从表中移除；失效 Rail 的 `UNBAKEABLE` 条目清理；每帧的 `readyBatches` 列表改为复用。
+  - 调度绘制抛出后把 PoseStack 退回到原深度（一次 `transform` 推入、未 `popPose` 的绘制会让本帧之后的全部绘制（包括原版）多一层姿态）；电梯 `tick` 逐个守卫。
+  - 资源包编辑器：预览载具刷新时释放旧模型的 GL 缓冲与原生网格（每次编辑都重传整套，旧的一直活到下次完整重载）；OBJ 上传的模型部件此前在解析完成前读取（永远为空），现等待解析；`validatePanelTexture` 只查资源管理器，编辑器上传的遮雨罩 / 连接处贴图被全部丢弃——现也认上传表；`MinecraftModelResource` 补 `hashCode`；一个坏载具 JSON 不再中止同一文件其余标牌 / 轨道 / 物品 / 电梯的注册。
+  - 显示屏文字缓存按载具 id（此前一个模型的部件被多列车共享，两列车每秒互相覆盖对方的目的地文字）。
+  - `SimulationConflicts` 在服务器停止时清空（单人重载后旧模拟器的冲突被并入新世界）；`MTR#isChunkLoaded` 负坐标的区块计算（`/ 16` 向零取整）；`randomString()` 不再每次 `new Random()`；OBJ 每顶点的 `new Color` 改为常量。
+  - Rust：`wrxr` 发布配置 `opt-level = 3`、`lto = "fat"`、`codegen-units = 1`；每个 `wr_*` 入口以 `catch_unwind` 包裹（panic 不再穿过 `extern "C"` 边界中止进程，返回各自的失败值）；`wrcore_*` 入口把 C++ 异常转为 poison 回复而非展开进 Rust 帧；帧快照不再每帧零填充整个绘制列表。
+- **原生 C++ 构建与底层优化**：Release 显式 `-O3 -DNDEBUG`（MSVC `/O2`）+ LTO；新增仅改变代码生成、不改变任何浮点结果的标志（`-fno-math-errno`、`-fno-trapping-math`、`-fomit-frame-pointer`、`-fdata-sections`/`-ffunction-sections` + `--gc-sections`（ELF）、`-fno-plt`、`-fvisibility=hidden` + `-fvisibility-inlines-hidden`——Java 只查找 Rust `#[no_mangle]` 的 `wr_*` 与显式 default 可见的 JNI 入口），全部经 `check_cxx_compiler_flag` 探测，不加 `-ffast-math`/`-Ofast`/`-march`（会改变与 Java 微分测试比对的浮点结果；`WRVK_ENABLE_NATIVE` 仅供本机基准）。OBJ 解析器 / 网格构建：纯 ASCII 文档零拷贝解析、按行视图读取、一次预扫描统计 v/vt/vn/f 精确 `reserve`、栈上缓冲的 `strtof`（去掉每个分量一次堆分配）、每面索引列表复用、组索引缓存替代逐面线性查找、`string_view` 键的哈希集合、按组键 → 桶的哈希查找、结果缓冲一次分配直接打包（去掉 100k 顶点模型约 2.4 MB 的二次拷贝与临时 vector）、放置副本改为单遍移动合并；`wrvk` 录制路径每项一次哈希查找、纹理上传队列原地压缩、每帧 UBO 只清零填充字节。本机 GCC 14 `-O3` 微基准（合成 OBJ，`wr_obj_keys_load` 503 → 485 ms，builder 2.3 s → 2.2 s，组内噪声 ±5%），结果与基线逐字节一致（`wrobj_tests` 198 项通过，旧新二进制对照输出一致）。无法在本机验证：CMake 在非 Linux 工具链上的行为、Rust 改动的编译（无 cargo）与 `wrvk_tests` / `wrxr` 套件，均交由 CI。
+
+本地完成 Java 语法（java-parser）与 Stonecutter 1.21.1 / 1.21.4 预处理校验、原生 C++ 的 `-O3` 全量编译与 `wrobj` ctest；所有运行时表现（夜间亮度、字体回退、指示牌出口、NeoForge 1.21.4 重载）未在游戏内实测，结论基于代码路径推断。
+
 ## 4.1.0-beta-2.yanyang.23 (2026-12-10)
 
 - **指示牌「出口」重复显示修复（上游 issue #1492）**：车站出口按「标识 + 子编号」聚合——标识为单个字母（如 `A`）的出口本身就是聚合项，此前它既作为「父出口」又被原样列出：指示牌编辑列表与指示牌本身都显示两遍同一个出口，且编辑目的地后聚合贴片仍显示旧文本。`SignResource#getStationExits` 现在每个标识只生成一个聚合项（始终为副本，不再往车站的实时出口对象上逐帧累加目的地），子出口（`A1`）单独列出并仍计入聚合项。

@@ -11,6 +11,7 @@ import org.mtr.render.StoredMatrixTransformations;
 import org.mtr.resource.*;
 
 import java.util.Comparator;
+import java.util.function.Consumer;
 
 public final class BuiltVehicleModelHolder {
 

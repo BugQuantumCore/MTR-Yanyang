@@ -89,7 +89,11 @@ fn main() {
     for source in sources {
         let object = out.join(format!("{}.o", PathBuf::from(source).file_stem().unwrap().to_string_lossy()));
         let status = Command::new(&cxx)
-            .args(["-std=c++17", "-O2", "-fPIC", "-w"])
+            // The same -O3 as the shipped build (CMakeLists.txt / build.sh);
+            // only the test bundle is built here, and results do not depend on
+            // the optimisation level. -w: the bundle's warnings are reported
+            // by the CMake and build.sh builds, not once per cargo test.
+            .args(["-std=c++17", "-O3", "-fPIC", "-w"])
             .arg(format!("-I{}", native.join("include").display()))
             .arg("-c")
             .arg(native.join(source))

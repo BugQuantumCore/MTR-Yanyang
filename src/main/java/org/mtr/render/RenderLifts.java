@@ -367,6 +367,17 @@ public class RenderLifts implements IGui {
         private static ClientLevel liftPathCacheLevel;
         private static final Object2ObjectLinkedOpenHashMap<ObjectObjectImmutablePair<Position, Position>, CachedLiftPath> liftPathCache = new Object2ObjectLinkedOpenHashMap<>();
         private static final long LIFT_PATH_CACHE_TTL = 2000;
+
+        /**
+         * Drops the memoised shaft paths and the world reference they were built from (client
+         * disconnect, world or dimension change). Until this existed the disconnect hook left the
+         * previous {@code ClientLevel} — its chunks, entities and block entities — reachable
+         * from this static for as long as the title screen stayed open.
+         */
+        public static void clearPathCache() {
+                liftPathCache.clear();
+                liftPathCacheLevel = null;
+        }
         /**
          * Per-entry expiry jitter. The previous global-TTL design expired the whole cache at
          * once every {@link #LIFT_PATH_CACHE_TTL} milliseconds, so every lift in the world ran

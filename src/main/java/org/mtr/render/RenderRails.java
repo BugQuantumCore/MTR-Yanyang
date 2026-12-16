@@ -275,6 +275,9 @@ public final class RenderRails implements IGui {
                 if (renderState == RenderState.NORMAL && BakedRailRenderer.render(clientWorld, rail, yOffset, railWidth, defaultTexture, u1, v1, u2, v2)) {
                         return;
                 }
+                // Coloured / flashing rails take the dynamic path; keep their bake alive so
+                // holstering the tool does not re-bake every visible rail.
+                BakedRailRenderer.touch(rail);
 
                 // Render rail models
                 final boolean[] renderType = {false, false}; // render default rail, rendered something

@@ -18,6 +18,31 @@ name = "wrxr"
 # rlib: what `cargo test` binaries link (plus the C++ domain bundle).
 crate-type = ["staticlib", "rlib"]
 
+# Release code generation for the staticlib that is linked into the final
+# libwrvk.{so,dll,dylib}. opt-level 3 is cargo's default and lto = "fat" (with
+# codegen-units = 1) is the whole-program setting for a dependency-free crate:
+# every wr_* entry point, the poller loop and the frame snapshot become one
+# optimisation unit, so the per-frame path inlines the atomic helpers and
+# nothing is split across codegen units. Neither build.rs nor the tests depend
+# on thin LTO or on a particular codegen-unit count.
+#
+# panic stays "unwind" (cargo's default) on purpose, and it is NOT provable
+# that no panic ever reaches the FFI boundary (the entry points call into a
+# mutex-protected server and thread-spawn helpers): server.rs wraps the poller
+# loop in catch_unwind (and recovers poisoned mutexes), and ffi.rs runs every
+# wr_* / wrxr_ctor_boot body through its own catch_unwind, so a panic surfaces
+# as the control page's error flag or as the entry point's own failure value
+# instead of killing the game process — and catch_unwind cannot catch an
+# abort: panic = "abort" would turn every one of those recoveries into a
+# crash. With the entry points guarded, the extern "C" abort-at-the-boundary
+# rule (Rust 1.81+) is a backstop that is never reached. The reverse direction
+# — a C++ exception escaping wrcore_* into these frames — is undefined
+# behaviour, so wrcore_domain.cpp converts every one into a poison reply at
+# its own boundary (see guardedReply there); nothing unwinds across the FFI
+# line in either direction.
 [profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
 strip = "symbols"
-lto = "thin"

@@ -14,10 +14,7 @@
 #include "wrobj/wrobj_model.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <cstring>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,6 +26,26 @@ namespace wrobj {
 
 void groupToFragment(const ObjDocument& document, const ObjGroup& group, ObjFragment& out) {
     out = ObjFragment();
+    out.faces.reserve(group.faceIndices.size());
+
+    // A group maps at most every document vertex/texcoord/normal once, and at
+    // most one per corner it references; reserve the smaller of the two so a
+    // large group allocates its arrays once instead of doubling ~17 times.
+    size_t vertexCorners = 0;
+    size_t texCoordCorners = 0;
+    size_t normalCorners = 0;
+    for (const int32_t faceIndex : group.faceIndices) {
+        if (faceIndex < 0 || static_cast<size_t>(faceIndex) >= document.faces.size()) {
+            continue;
+        }
+        const ParsedFace& sourceFace = document.faces[static_cast<size_t>(faceIndex)];
+        vertexCorners += sourceFace.v.size();
+        texCoordCorners += sourceFace.vt.size();
+        normalCorners += sourceFace.vn.size();
+    }
+    out.vertices.reserve(std::min(vertexCorners, document.vertices.size()));
+    out.texCoords.reserve(std::min(texCoordCorners, document.texCoords.size()));
+    out.normals.reserve(std::min(normalCorners, document.normals.size()));
 
     std::vector<int32_t> vertexMap(document.vertices.size(), -1);
     std::vector<int32_t> texCoordMap(document.texCoords.size(), -1);
@@ -39,7 +56,7 @@ void groupToFragment(const ObjDocument& document, const ObjGroup& group, ObjFrag
             continue;
         }
         const ParsedFace& sourceFace = document.faces[static_cast<size_t>(faceIndex)];
-        ParsedFace resultFace;
+        ParsedFace& resultFace = out.faces.emplace_back();
         // The material group has to travel with the face: ObjSplitting splits the
         // extracted fragment by material group next, and javagl recovers that from
         // the per-face "activated material group" map rather than from a field.
@@ -91,7 +108,6 @@ void groupToFragment(const ObjDocument& document, const ObjGroup& group, ObjFrag
             }
         }
 
-        out.faces.push_back(std::move(resultFace));
     }
 }
 
@@ -110,6 +126,13 @@ namespace {
 void makePropertiesUnique(ObjFragment& fragment, bool useTexCoords) {
     std::vector<int32_t> usedPropertyIndices(fragment.vertices.size(), -1);
 
+    // Working copy of the face's vertex list, reused across faces: after the
+    // first few faces it never reallocates (one std::vector per face was the
+    // old cost). It is only copied back into the face when a fork happened,
+    // and a copy is preferred to a swap so the face keeps an index list of
+    // exactly its own length rather than a scratch buffer sized for some
+    // larger face.
+    std::vector<int32_t> extendedVertices;
     for (ParsedFace& face : fragment.faces) {
         const std::vector<int32_t>& propertyIndices = useTexCoords ? face.vt : face.vn;
         if (propertyIndices.empty()) {
@@ -117,7 +140,7 @@ void makePropertiesUnique(ObjFragment& fragment, bool useTexCoords) {
         }
 
         bool extended = false;
-        std::vector<int32_t> extendedVertices = face.v;
+        extendedVertices.assign(face.v.begin(), face.v.end());
         for (size_t j = 0; j < extendedVertices.size() && j < propertyIndices.size(); j++) {
             const int32_t vertexIndex = extendedVertices[j];
             if (vertexIndex < 0 || static_cast<size_t>(vertexIndex) >= usedPropertyIndices.size()) {
@@ -139,24 +162,47 @@ void makePropertiesUnique(ObjFragment& fragment, bool useTexCoords) {
             }
         }
         if (extended) {
-            face.v = std::move(extendedVertices);
+            face.v.assign(extendedVertices.begin(), extendedVertices.end());
         }
     }
 }
 
 } // namespace
 
-void convertToRenderable(const ObjFragment& input, ObjFragment& out) {
+namespace {
+
+/// The body of convertToRenderable. `movable` is null for the const overload;
+/// otherwise it is `input` itself and the pass-through triangles and the three
+/// property arrays are moved out of it instead of copied (the callers discard
+/// the fragment afterwards).
+void convertToRenderableImpl(const ObjFragment& input, ObjFragment& out, ObjFragment* movable) {
     out = ObjFragment();
-    out.faces.reserve(input.faces.size());
+
+    // Exact output size: faces with exactly three vertices pass through, every
+    // longer face fans into count - 2 triangles (and shorter ones vanish).
+    // Reserving the input face count was only a lower bound on a quad mesh, and
+    // a vector of ParsedFace reallocating means moving four heap owners each.
+    size_t triangleCount = 0;
+    for (const ParsedFace& face : input.faces) {
+        const size_t count = face.v.size();
+        triangleCount += count >= 3 ? (count == 3 ? 1 : count - 2) : 0;
+    }
+    out.faces.reserve(triangleCount);
 
     // --- ObjUtils.triangulate ------------------------------------------------
     // Faces with exactly three vertices pass through; everything else is fanned
     // from vertex 0 using the reference implementation's index pattern.
-    for (const ParsedFace& face : input.faces) {
+    for (size_t faceIndex = 0; faceIndex < input.faces.size(); faceIndex++) {
+        const ParsedFace& face = input.faces[faceIndex];
         const size_t count = face.v.size();
         if (count == 3) {
-            out.faces.push_back(face);
+            if (movable != nullptr) {
+                // Same face, by move: only the already-passed faces are ever
+                // moved from, and input.faces is never appended to.
+                out.faces.push_back(std::move(movable->faces[faceIndex]));
+            } else {
+                out.faces.push_back(face);
+            }
         } else {
             for (size_t j = 0; j + 2 < count; j++) {
                 ParsedFace triangle;
@@ -173,9 +219,15 @@ void convertToRenderable(const ObjFragment& input, ObjFragment& out) {
         }
     }
 
-    out.vertices = input.vertices;
-    out.texCoords = input.texCoords;
-    out.normals = input.normals;
+    if (movable != nullptr) {
+        out.vertices = std::move(movable->vertices);
+        out.texCoords = std::move(movable->texCoords);
+        out.normals = std::move(movable->normals);
+    } else {
+        out.vertices = input.vertices;
+        out.texCoords = input.texCoords;
+        out.normals = input.normals;
+    }
 
     // --- makeTexCoordsUnique then makeNormalsUnique --------------------------
     makePropertiesUnique(out, true);
@@ -211,13 +263,11 @@ void convertToRenderable(const ObjFragment& input, ObjFragment& out) {
 
     if (foundTexCoords) {
         std::vector<Vec3f> perVertexTexCoords;
-        perVertexTexCoords.reserve(vertexCount);
+        perVertexTexCoords.resize(vertexCount);
         for (size_t i = 0; i < vertexCount; i++) {
             const int32_t index = texCoordIndicesForVertices[i];
             if (index >= 0 && static_cast<size_t>(index) < out.texCoords.size()) {
-                perVertexTexCoords.push_back(out.texCoords[static_cast<size_t>(index)]);
-            } else {
-                perVertexTexCoords.emplace_back();
+                perVertexTexCoords[i] = out.texCoords[static_cast<size_t>(index)];
             }
         }
         out.texCoords = std::move(perVertexTexCoords);
@@ -227,13 +277,11 @@ void convertToRenderable(const ObjFragment& input, ObjFragment& out) {
 
     if (foundNormals) {
         std::vector<Vec3f> perVertexNormals;
-        perVertexNormals.reserve(vertexCount);
+        perVertexNormals.resize(vertexCount);
         for (size_t i = 0; i < vertexCount; i++) {
             const int32_t index = normalIndicesForVertices[i];
             if (index >= 0 && static_cast<size_t>(index) < out.normals.size()) {
-                perVertexNormals.push_back(out.normals[static_cast<size_t>(index)]);
-            } else {
-                perVertexNormals.emplace_back();
+                perVertexNormals[i] = out.normals[static_cast<size_t>(index)];
             }
         }
         out.normals = std::move(perVertexNormals);
@@ -257,6 +305,16 @@ void convertToRenderable(const ObjFragment& input, ObjFragment& out) {
             }
         }
     }
+}
+
+} // namespace
+
+void convertToRenderable(const ObjFragment& input, ObjFragment& out) {
+    convertToRenderableImpl(input, out, nullptr);
+}
+
+void convertToRenderable(ObjFragment&& input, ObjFragment& out) {
+    convertToRenderableImpl(input, out, &input);
 }
 
 // ---------------------------------------------------------------------------

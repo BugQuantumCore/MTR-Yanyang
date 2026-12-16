@@ -290,10 +290,23 @@ impl WrxServer {
                         // emits them back-to-back — so both copy from one span starting
                         // at FRAME_EXTERNAL_OFF, and the items sit at external_bytes into
                         // the snapshot.
-                        // Retain the initialized bytes between frames: clear()+resize()
-                        // zero-filled the entire draw list immediately before overwriting
-                        // it, adding an unnecessary full memory pass every frame.
-                        inner.frame_snapshot.resize(external_bytes + item_bytes, 0);
+                        //
+                        // The buffer is reused across frames and must cover exactly
+                        // external_bytes + item_bytes before the copy. It is
+                        // resized without clearing: the grown tail is zero-filled
+                        // only when a frame is larger than any frame before it,
+                        // and a smaller frame only truncates. The earlier
+                        // clear()+resize() variant zero-filled the entire draw
+                        // list every frame — a wasted full memory pass, because
+                        // the copy below writes every byte of the range before
+                        // the recorder (or anything else) reads it.
+                        let snapshot_len = external_bytes + item_bytes;
+                        let snapshot_len_now = inner.frame_snapshot.len();
+                        if snapshot_len_now < snapshot_len {
+                                inner.frame_snapshot.resize(snapshot_len, 0);
+                        } else if snapshot_len_now > snapshot_len {
+                                inner.frame_snapshot.truncate(snapshot_len);
+                        }
                         unsafe {
                                 std::ptr::copy_nonoverlapping(
                                         frame.add(FRAME_EXTERNAL_OFF),

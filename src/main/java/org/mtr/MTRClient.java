@@ -339,6 +339,12 @@ public final class MTRClient {
                         movePlayer = null;
                         RenderPassengers.clear();
                         RenderVehicles.clear();
+                        RenderLifts.clearPathCache();
+                        // The baked rail batches, their VBOs and the ClientLevel they were baked
+                        // from live until the next world renders or a reload invalidates them;
+                        // at the title screen that kept the whole previous world reachable.
+                        org.mtr.render.BakedRailRenderer.invalidate();
+                        org.mtr.resource.SignResource.clearCaches();
                         VehicleWeatherCover.clear();
                         RenderSignalBase.clearNodePosCache();
                         DynamicTextureCache.instance.close();
@@ -376,6 +382,10 @@ public final class MTRClient {
                         if (clientWorld != null && (lastClientWorld == null || !lastClientWorld.equals(clientWorld))) {
                                 lastClientWorld = clientWorld;
                                 VehicleWeatherCover.clear();
+                                RenderLifts.clearPathCache();
+                                // Signs at the same coordinates must not render the previous world's
+                                // station / platform / route data for the rest of the cache timeout.
+                                org.mtr.resource.SignResource.clearCaches();
                                 BlockTrainAnnouncer.clearQueue();
                                 RenderSignalBase.clearNodePosCache();
                                 if (mapTileProvider != null) {

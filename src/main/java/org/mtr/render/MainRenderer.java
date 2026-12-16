@@ -22,6 +22,7 @@ import org.mtr.MTRClient;
 import org.mtr.client.DynamicTextureCache;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.client.VehicleRidingMovement;
+import org.mtr.client.VulkanCompat;
 import org.mtr.core.data.InterchangeColorsForStationName;
 import org.mtr.data.ArrivalsCacheClient;
 import org.mtr.data.IGui;
@@ -252,6 +253,7 @@ public class MainRenderer {
                 }
 
                 resetFrameStats();
+                NewOptimizedModel.resetLightVariantBuildBudget();
                 DebugOverlayRenderer.tickFrame();
                 org.mtr.tool.BenchmarkManager.frame();
 
@@ -295,6 +297,10 @@ public class MainRenderer {
                 }
                 javaRendererLast = javaRendererNow;
                 rendererOwnerInitialized = true;
+                // The riding cooldown (ticked below) must not count the frames whose draws the
+                // grace window drops: without the per-frame movePlayer the rider would be
+                // dismounted five frames into the window.
+                VehicleRidingMovement.setRenderPaused(berylTransitionCountdown > 0);
 
                 final long millisElapsed = getMillisElapsed();
                 timerMillis += millisElapsed;
@@ -311,7 +317,14 @@ public class MainRenderer {
                         }
                 });
                 MinecraftClientData.getInstance().lifts.forEach(lift -> {
-                        lift.tick(millisElapsed);
+                        // Guarded per lift like the vehicles above: one lift with broken data
+                        // must not abort the rest of the MTR frame (queued draws would then
+                        // linger until the next successful frame).
+                        try {
+                                lift.tick(millisElapsed);
+                        } catch (Throwable t) {
+                                logRenderFailure("lift-" + lift.getId(), t);
+                        }
                         if (VehicleRidingMovement.isRiding(lift.getId()) && VehicleRidingMovement.showShiftProgressBar()) {
                                 clientPlayerEntity.displayClientMessage(TranslationProvider.GUI_MTR_PRESS_TO_SELECT_FLOOR.getText(KeyBindings.LIFT_MENU.getTranslatedKeyMessage().getString()), true);
                         }
@@ -422,10 +435,12 @@ public class MainRenderer {
                                         final VertexConsumer buffer = vertexConsumerProvider.getBuffer(renderLayer);
                                         statScheduledDraws += value.size();
                                         value.forEach(renderer -> {
+                                                final PoseStack.Pose poseMarker = matrixStack.last();
                                                 try {
                                                         renderer.accept(matrixStack, buffer, offset);
                                                 } catch (Throwable t) {
                                                         logScheduledRenderFailure(key, queuedRenderLayer, t);
+                                                        rebalancePoseStack(matrixStack, poseMarker);
                                                 }
                                         });
                                 });
@@ -435,12 +450,14 @@ public class MainRenderer {
                 }
 
                 CURRENT_TEXT_RENDERS.forEach(scheduledTextRender -> {
+                        final PoseStack.Pose poseMarker = matrixStack.last();
                         try {
                                 scheduledTextRender.accept(matrixStack, offset);
                         } catch (Throwable t) {
                                 // One throwing text draw (PIDS / route map / sign) must not take
                                 // the rest of the frame — and the game — down with it.
                                 logRenderFailure("(text)", t);
+                                rebalancePoseStack(matrixStack, poseMarker);
                         }
                 });
                 statTextDraws = CURRENT_TEXT_RENDERS.size();
@@ -454,7 +471,8 @@ public class MainRenderer {
          *
          * @param models                      the pre-built optimised models keyed by render stage
          * @param storedMatrixTransformations the transform applied at draw time
-         * @param light                       legacy raw 0-15 brightness or an already packed lightmap value
+         * @param light                       packed lightmap value ({@code LightTexture.pack(block, sky)});
+         *                                  a raw 0-15 brightness is still accepted by the captured replay
          */
         public static void renderModel(Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models, StoredMatrixTransformations storedMatrixTransformations, int light) {
                 models.forEach((renderStage, newOptimizedModels) -> newOptimizedModels.forEach(newOptimizedModel -> (renderStage.isTranslucent ? MODEL_RENDERS_TRANSLUCENT : MODEL_RENDERS)
@@ -661,6 +679,19 @@ public class MainRenderer {
                 }
         }
 
+        /**
+         * Pops what a throwing scheduled draw left on the shared world stack: a draw that
+         * pushed (its transform) and threw before its {@code popPose()} used to leave every
+         * later draw — vanilla's included — one pose deeper. Only run for a draw that threw;
+         * a draw that returned normally is back at its marker already. Bounded so a draw
+         * that popped more than it pushed (a bug elsewhere) cannot strip the rest of the frame.
+         */
+        private static void rebalancePoseStack(PoseStack matrixStack, PoseStack.Pose poseMarker) {
+                for (int i = 0; i < 16 && matrixStack.last() != poseMarker; i++) {
+                        matrixStack.popPose();
+                }
+        }
+
         /** Run one per-frame renderer; a throwable is logged once under {@code key} instead of killing the client. */
         private static void runGuarded(String key, Runnable runnable) {
                 try {
@@ -681,6 +712,33 @@ public class MainRenderer {
                 final ObjectArrayList<String> interchangeRouteNames = new ObjectArrayList<>();
                 getInterchanges.accept((connectingStationName, interchangeColorsForStationName) -> interchangeColorsForStationName.forEach((color, interchangeRouteNamesForColor) -> interchangeRouteNamesForColor.forEach(interchangeRouteNames::add)));
                 return IGui.mergeStationsWithCommas(interchangeRouteNames);
+        }
+
+        /**
+         * @return the level's current {@code Level#getSkyDarken()} (0-11), cached per drain
+         */
+        private static int getSkyDarken() {
+                final ClientLevel clientLevel = Minecraft.getInstance().level;
+                return clientLevel == null ? 0 : clientLevel.getSkyDarken();
+        }
+
+        /**
+         * The 0-15 brightness the native pipeline applies to one instance. Scene-lit stages
+         * are reduced from the packed light with vanilla's own scalar rule (see
+         * {@link PositionAndRotation#getDarkenedLightLevel}); a mesh whose vertex stream
+         * already carries per-segment light (the shared rail-region batches) cannot hand
+         * that per-vertex light to the native recorder, so it takes the light at its
+         * instance position instead.
+         */
+        private static int nativeLightLevel(NewOptimizedModel newOptimizedModel, RenderStage renderStage, ObjectIntImmutablePair<StoredMatrixTransformations> renderDetailsEntry, int skyDarken) {
+                if (renderStage.isFullBrightness) {
+                        return 0xF;
+                }
+                if (newOptimizedModel.hasBakedLight()) {
+                        final StoredMatrixTransformations transform = renderDetailsEntry.left();
+                        return PositionAndRotation.getDarkenedLightLevel(PositionAndRotation.getLight(transform.getX(), transform.getY() + 1, transform.getZ()), skyDarken);
+                }
+                return PositionAndRotation.getDarkenedLightLevel(renderDetailsEntry.rightInt(), skyDarken);
         }
 
         /**
@@ -832,10 +890,17 @@ public class MainRenderer {
                 final org.mtr.nativeobj.NativeModel nativeModel = newOptimizedModel.getNativeModel();
                 if (nativeRecorder != null && nativeModel != null) {
                         statNativeInstances += renderDetails.size();
+                        // The native pipeline has no lightmap: it scales the material colour by
+                        // one 0-15 brightness per instance (see brightnessForStage in wrvk.cpp),
+                        // so the packed light is reduced the way vanilla's own
+                        // Level#getMaxLocalRawBrightness does — max(block, sky - skyDarken) —
+                        // which lets the sky component follow the time of day instead of
+                        // lighting every model as if it stood under a lamp.
+                        final int skyDarken = getSkyDarken();
                         renderDetails.forEach(renderDetailsEntry -> {
-                                renderDetailsEntry.left().transform(matrixStack, offset);
                                 try {
-                                        nativeRecorder.queue(nativeModel, matrixStack.last().pose(), renderDetailsEntry.rightInt());
+                                        renderDetailsEntry.left().transform(matrixStack, offset);
+                                        nativeRecorder.queue(nativeModel, matrixStack.last().pose(), nativeLightLevel(newOptimizedModel, renderStage, renderDetailsEntry, skyDarken));
                                 } finally {
                                         matrixStack.popPose();
                                 }
@@ -870,9 +935,9 @@ public class MainRenderer {
                 if (newOptimizedModel.usesCapturedRendering()) {
                         statCapturedGroups++;
                         newOptimizedModel.renderCaptured(renderLayer, consumer -> renderDetails.forEach(renderDetailsEntry -> {
-                                renderDetailsEntry.left().transform(matrixStack, offset);
                                 try {
-                                        final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt());
+                                        renderDetailsEntry.left().transform(matrixStack, offset);
+                                        final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(VulkanCompat.capBlockLightForBeryl(renderDetailsEntry.rightInt()));
                                         final Matrix4f poseMatrix = matrixStack.last().pose();
                                         if (isTranslationOnly(poseMatrix)) {
                                                 // Baked rail cells (and any other purely translated instance) skip
@@ -923,7 +988,12 @@ public class MainRenderer {
                                         final ObjectIntImmutablePair<StoredMatrixTransformations> renderDetailsEntry = batchDetails.get(i);
                                         renderDetailsEntry.left().transform(ms, off);
                                         try {
-                                                final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt());
+                                                // Beryl reads the block component of a packed light as an additive
+                                                // warm emission; cap it like the humanoid riders (see
+                                                // VulkanCompat#capBlockLightForBeryl) so a train on a fully lit
+                                                // platform is not a beacon, while the sky component keeps
+                                                // Beryl's ambient / sun gates working with the truthful value.
+                                                final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(VulkanCompat.capBlockLightForBeryl(renderDetailsEntry.rightInt()));
                                                 if (modelDrawMode == VertexFormat.Mode.QUADS) {
                                                         newOptimizedModel.appendCaptured(vc, ms.last(), packedLight);
                                                 } else {
@@ -951,33 +1021,58 @@ public class MainRenderer {
                                 // segment — tens of thousands of redundant GL calls per frame on a
                                 // busy network — for a per-draw pipeline binding plain GL never had
                                 // any use for. The bound VAO is released with the layer state.
-                                newOptimizedModel.begin(RenderSystem.getShader());
+                                // Scene-lit stages draw through a static buffer per distinct packed light
+                                // (NewOptimizedModel#lightVariant): every vertex then carries the real
+                                // block/sky lightmap coordinate, so the vanilla lightmap — and any
+                                // shader pack reading it — darkens the model at night and in tunnels
+                                // exactly like the surrounding blocks. Until a variant exists (first
+                                // frames, or the build allowance is spent) the instance falls back to
+                                // the full-bright base buffer dimmed through the colour modulator by
+                                // vanilla's own scalar reduction of its light, the upstream look.
+                                final var shader = RenderSystem.getShader();
+                                final int skyDarken = getSkyDarken();
+                                final VertexBuffer baseBuffer = newOptimizedModel.begin(shader);
+                                VertexBuffer[] boundBuffer = {baseBuffer};
                                 renderDetails.forEach(renderDetailsEntry -> {
-                                        renderDetailsEntry.left().transform(matrixStack, offset);
-                                        final float lightMultiplier = renderStage.isFullBrightness ? 1 : (float) renderDetailsEntry.rightInt() / 0xF;
                                         try {
-                                                newOptimizedModel.renderBound(matrixStack.last().pose(), lightMultiplier, RenderSystem.getShader());
+                                                renderDetailsEntry.left().transform(matrixStack, offset);
+                                                final int light = renderDetailsEntry.rightInt();
+                                                final VertexBuffer lightBuffer = renderStage.isFullBrightness ? null : newOptimizedModel.lightVariant(light);
+                                                final VertexBuffer buffer = lightBuffer == null ? baseBuffer : lightBuffer;
+                                                if (buffer != null && buffer != boundBuffer[0]) {
+                                                        boundBuffer[0] = newOptimizedModel.beginVariant(buffer, shader);
+                                                }
+                                                final float lightMultiplier = renderStage.isFullBrightness || lightBuffer != null ? 1 : (float) PositionAndRotation.getDarkenedLightLevel(light, skyDarken) / 0xF;
+                                                if (lightBuffer == null) {
+                                                        newOptimizedModel.renderBound(matrixStack.last().pose(), lightMultiplier, shader);
+                                                } else {
+                                                        newOptimizedModel.renderVariant(lightBuffer, matrixStack.last().pose(), lightMultiplier, shader);
+                                                }
                                         } finally {
                                                 matrixStack.popPose();
                                         }
                                 });
                         } else {
                                 statInstanceDraws += renderDetails.size();
+                                final int skyDarken = getSkyDarken();
                                 renderDetails.forEach(renderDetailsEntry -> {
-                                        renderDetailsEntry.left().transform(matrixStack, offset);
-                                        // Per-draw dimming travels through ColorModulator. While Beryl drives
-                                        // the frame the multiplier is pinned at 1: the packed/15 formula below
-                                        // degenerates to 1 in almost every lit scene anyway, but it hits
-                                        // exact 0 in fully dark ones (block 0, sky 0) — multiplying
-                                        // ColorModulator to 0 erases everything Beryl's own lighting just
-                                        // computed (ambient, GGX direct light, shadow occlusion) and leaves
-                                        // pitch-black silhouettes. With the corrected per-stage Beryl bake
-                                        // (VulkanCompat#staticModelBakedLight) the division of labour under Beryl
-                                        // is: the shader pack owns the light, the colour modulator stays neutral.
-                                        final float lightMultiplier = renderStage.isFullBrightness || berylActive ? 1 : (float) renderDetailsEntry.rightInt() / 0xF;
                                         try {
+                                                renderDetailsEntry.left().transform(matrixStack, offset);
+                                                // Per-draw dimming travels through ColorModulator. While Beryl drives
+                                                // the frame the multiplier is pinned at 1: the darkened-level/15
+                                                // formula below degenerates to 1 in almost every lit scene anyway,
+                                                // but it hits exact 0 in fully dark ones (block 0, sky 0) —
+                                                // multiplying ColorModulator to 0 erases everything Beryl's own
+                                                // lighting just computed (ambient, GGX direct light, shadow
+                                                // occlusion) and leaves pitch-black silhouettes. With the corrected
+                                                // per-stage Beryl bake (VulkanCompat#staticModelBakedLight) the
+                                                // division of labour under Beryl is: the shader pack owns the
+                                                // light, the colour modulator stays neutral.
+                                                final float lightMultiplier = renderStage.isFullBrightness || berylActive ? 1 : (float) PositionAndRotation.getDarkenedLightLevel(renderDetailsEntry.rightInt(), skyDarken) / 0xF;
                                                 newOptimizedModel.render(matrixStack.last().pose(), lightMultiplier, RenderSystem.getShader());
                                         } finally {
+                                                // transform() pushed the pose; a throwing draw must not leave the
+                                                // shared world stack one push deeper for everything after it.
                                                 matrixStack.popPose();
                                         }
                                 });

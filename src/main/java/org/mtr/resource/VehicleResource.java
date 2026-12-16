@@ -165,6 +165,15 @@ public final class VehicleResource extends VehicleResourceSchema {
 	 * @return the cached / freshly-built resource, or {@code null} if any underlying model
 	 * is still parsing on the worker thread (the caller should retry next frame).
 	 */
+	/**
+	 * Release the GPU-side meshes of every cached consist slot of this vehicle and forget the
+	 * slots (render thread only) — see {@link VehicleResourceCache#releaseBuiltModels}.
+	 */
+	public void releaseBuiltModels() {
+		vehicleResourceCacheByCarNumberAndTotalCars.values().forEach(totalCarsMap -> totalCarsMap.values().forEach(VehicleResourceCache::releaseBuiltModels));
+		vehicleResourceCacheByCarNumberAndTotalCars.clear();
+	}
+
 	@Nullable
 	public VehicleResourceCache getCachedVehicleResource(int carNumber, int totalCars) {
 		final int newCarNumber = extraModelsSupplier == null ? 0 : carNumber;
@@ -193,7 +202,7 @@ public final class VehicleResource extends VehicleResourceSchema {
 	 * @param storedMatrixTransformations the per-instance transform
 	 * @param vehicle                     the vehicle being drawn (for door state etc.)
 	 * @param isWithinHalfRenderDistance  used by part filtering to cull interior detail
-	 * @param light                       packed lightmap value
+	 * @param light                       packed lightmap value ({@code LightTexture.pack(block, sky)}) at the car
 	 */
 	public void queueBogie(int bogieIndex, StoredMatrixTransformations storedMatrixTransformations, VehicleExtension vehicle, boolean isWithinHalfRenderDistance, int light) {
 		final VehicleResourceCache vehicleResourceCache = getCachedVehicleResource(0, 1);

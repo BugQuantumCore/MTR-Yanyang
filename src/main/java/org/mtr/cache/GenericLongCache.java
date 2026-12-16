@@ -30,4 +30,9 @@ public final class GenericLongCache<T> extends GenericCacheBase<T, Long, Long2Ob
         protected void remove(Long2ObjectOpenHashMap<DataHolder<T>> map, Long key) {
                 map.remove((long) key);
         }
+
+        @Override
+        protected void clear(Long2ObjectOpenHashMap<DataHolder<T>> map) {
+                map.clear();
+        }
 }

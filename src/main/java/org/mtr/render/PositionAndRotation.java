@@ -2,7 +2,9 @@ package org.mtr.render;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.LightLayer;
 import org.mtr.core.data.VehicleCar;
 import org.mtr.core.tool.Utilities;
 import org.mtr.core.tool.Vector;
@@ -14,6 +16,15 @@ public final class PositionAndRotation {
 	public final double yaw;
 	public final double pitch;
 	public final double roll;
+	/**
+	 * Packed lightmap coordinate ({@code LightTexture.pack(blockLight, skyLight)}) sampled
+	 * one block above the position. Packed, not the {@code max(block, sky)} scalar the
+	 * upstream code carried: a scalar loses which component the light came from, and the
+	 * scene-lit renderers (the per-light static model buffers, the captured replay, the
+	 * lifts' {@code ModelPart} quads) need both components so that sky light darkens at
+	 * night exactly like the blocks around the model — a train standing outdoors under an
+	 * open sky used to be drawn with full block-light brightness at midnight.
+	 */
 	public final int light;
 
 	public PositionAndRotation(Vector position, double yaw, double pitch, double roll) {
@@ -73,13 +84,42 @@ public final class PositionAndRotation {
 		return rotateZ.apply(rotateX.apply(rotateY.apply(translate.apply(initialValue, -position.x(), -position.y(), -position.z()), (float) -yaw), (float) -pitch), (float) -roll);
 	}
 
-	private static int getLight(Vector position) {
+	public static int getLight(Vector position) {
+		return getLight(position.x(), position.y() + 1, position.z());
+	}
+
+	/**
+	 * @param y the block Y to sample at (callers that pass a position usually want it one
+	 *          block above, where the body of a vehicle / lift / model is)
+	 * @return {@code LightTexture.pack(blockLight, skyLight)} at the block, or 0 (unlit)
+	 *         without a world
+	 */
+	public static int getLight(double x, double y, double z) {
 		final ClientLevel clientWorld = Minecraft.getInstance().level;
 		if (clientWorld == null) {
 			return 0;
 		} else {
-			return clientWorld.getMaxLocalRawBrightness(BlockPos.containing(position.x(), position.y() + 1, position.z()));
+			final BlockPos blockPos = BlockPos.containing(x, y, z);
+			return LightTexture.pack(clientWorld.getBrightness(LightLayer.BLOCK, blockPos), clientWorld.getBrightness(LightLayer.SKY, blockPos));
 		}
+	}
+
+	/**
+	 * The scalar a renderer that has no lightmap of its own (the native Vulkan pipeline,
+	 * which lights from a material colour times one brightness value) can apply to a
+	 * packed lightmap coordinate: vanilla's own {@code Level#getMaxLocalRawBrightness}
+	 * reduction, {@code max(block, sky - skyDarken)}, so the sky component follows the
+	 * time of day the way {@code Level#getSkyDarken} does for mob spawning.
+	 *
+	 * @return 0-15
+	 */
+	public static int getDarkenedLightLevel(int packedLight) {
+		final ClientLevel clientWorld = Minecraft.getInstance().level;
+		return getDarkenedLightLevel(packedLight, clientWorld == null ? 0 : clientWorld.getSkyDarken());
+	}
+
+	public static int getDarkenedLightLevel(int packedLight, int skyDarken) {
+		return Math.max(LightTexture.block(packedLight), LightTexture.sky(packedLight) - skyDarken);
 	}
 
 	private static double getYaw(Vector position1, Vector position2) {

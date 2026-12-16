@@ -159,7 +159,9 @@ public final class ModelProperties extends ModelPropertiesSchema {
                 }
                 boolean missing;
                 try {
-                        missing = Minecraft.getInstance().getResourceManager().getResource(texture).isEmpty();
+                        // Resource Pack Creator uploads register their PNGs in the texture manager
+                        // only, never in the resource manager; they are textures nonetheless.
+                        missing = Minecraft.getInstance().getResourceManager().getResource(texture).isEmpty() && !org.mtr.servlet.AbstractResourcePackCreatorServlet.isUploadedTexture(texture.toString());
                 } catch (Exception ignored) {
                         // ResourceManager unavailable mid-reload — keep the reference; the
                         // scheduled-drain guard still contains any later failure.
