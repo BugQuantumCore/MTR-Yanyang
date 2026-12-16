@@ -87,6 +87,15 @@ public final class BuiltVehicleModelHolder {
 	}
 
 	/**
+	 * Visit every built model of this holder (body and door models) — used to release the
+	 * GPU-side meshes when the resource that owns them is discarded.
+	 */
+	public void forEachModel(Consumer<NewOptimizedModel> consumer) {
+		builtModels.values().forEach(models -> models.values().forEach(list -> list.forEach(consumer)));
+		builtDoorModelDetailsList.forEach(details -> details.models().values().forEach(models -> models.values().forEach(list -> list.forEach(consumer))));
+	}
+
+	/**
 	 * Builds and maps door models using the combined doorways from all vehicle models.
 	 * Should be called once after all models have been loaded and their doorways aggregated.
 	 */

@@ -100,8 +100,7 @@ public class DynamicTextureCache implements IGui {
          * Clear all asset-related cache and mark all dynamic textures to be drawn.
          */
         public synchronized void reload() {
-                font = null;
-                fontCjk = null;
+                fonts = null;
                 refresh();
         }
 
@@ -607,6 +606,8 @@ public class DynamicTextureCache implements IGui {
         /** Lazily initialised on the generation worker; includes negative glyph lookups. */
         private static final class SystemFontFallback {
                 private static final Font[] FONTS = GraphicsEnvironment.getLocalGraphicsEnvironment().getAllFonts();
+                /** Family names of Java's five logical (composite) fonts — never a real glyph source. */
+                private static final java.util.Set<String> LOGICAL_FONT_NAMES = java.util.Set.of(Font.DIALOG, Font.DIALOG_INPUT, Font.MONOSPACED, Font.SERIF, Font.SANS_SERIF);
                 private static final Font DEFAULT_FONT = Font.decode(FALLBACK_LOGICAL_FONT);
                 private static final Map<Integer, Font> CACHE = new ConcurrentHashMap<>();
                 private static final int MAX_CACHED_GLYPHS = 4096;
@@ -621,7 +622,7 @@ public class DynamicTextureCache implements IGui {
                                 // Skip the logical (composite) fonts: canDisplay is true for every
                                 // character on them, so they used to short-circuit the search and
                                 // hand every uncovered code point to the platform's composite font.
-                                if (!candidate.isLogical() && candidate.canDisplay(codePoint)) {
+                                if (!LOGICAL_FONT_NAMES.contains(candidate.getFamily()) && candidate.canDisplay(codePoint)) {
                                         result = candidate;
                                         break;
                                 }

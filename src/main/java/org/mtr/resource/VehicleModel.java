@@ -89,7 +89,7 @@ public final class VehicleModel extends VehicleModelSchema {
 	 * The bad model slot now loads empty (logged); the rest of the pack loads.</p>
 	 */
 	private static JsonReader readJsonResource(String resource, String extension, ResourceProvider resourceProvider) {
-		final String identifier = CustomResourceTools.formatIdentifierWithDefault(resource, extension);
+		final ResourceLocation identifier = CustomResourceTools.formatIdentifierWithDefault(resource, extension);
 		try {
 			return new JsonReader(Utilities.parseJson(resourceProvider.get(identifier)));
 		} catch (Exception e) {

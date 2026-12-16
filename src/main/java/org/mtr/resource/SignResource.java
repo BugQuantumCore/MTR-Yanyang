@@ -321,7 +321,7 @@ public final class SignResource extends SignResourceSchema {
 						continue;
 					}
 
-					final StationExit parentExit = addedParentExits.computeIfAbsent(stationExitNameSplit[0], key -> {
+					final StationExit parentExit = addedParentExits.computeIfAbsent(stationExitNameSplit[0], (final String key) -> {
 						// Always a copy: the station's own exit objects are live client data and
 						// must not accumulate destinations on every render.
 						final StationExit newParentExit = new StationExit();

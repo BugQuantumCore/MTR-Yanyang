@@ -4,7 +4,6 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.resources.ResourceLocation;
 import org.jspecify.annotations.Nullable;
 import org.mtr.core.data.StationExit;
-import org.mtr.core.tool.Utilities;
 
 import java.util.List;
 import org.mtr.font.FontRenderHelper;
@@ -46,7 +45,7 @@ public final class SpecialSignStationExitRenderer extends SpecialSignRouteStatio
 			return customText;
 		}
 		final List<String> destinations = data.getDestinations();
-		String first = Utilities.getElement(destinations, 0);
+		String first = destinations.isEmpty() ? null : destinations.get(0);
 		for (int i = 0; i < destinations.size(); i++) {
 			if (destinations.get(i).contains("|")) {
 				return destinations.get(i);

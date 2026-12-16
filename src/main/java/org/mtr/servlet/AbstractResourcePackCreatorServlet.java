@@ -76,7 +76,7 @@ public abstract class AbstractResourcePackCreatorServlet extends HttpServlet {
 			if (name.endsWith(".png")) {
 				resourceWrapper.addTextureResource(name);
 				TEXTURES.put(name, bytes);
-				UPLOADED_TEXTURE_NAMES.add(name);
+				UPLOADED_TEXTURE_NAMES.put(name, Boolean.TRUE);
 				try {
 					final ResourceLocation identifier = ResourceLocation.parse(name);
 					final ByteBuffer byteBuffer = ByteBuffer.allocateDirect(bytes.length);

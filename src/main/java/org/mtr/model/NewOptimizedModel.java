@@ -136,7 +136,7 @@ public final class NewOptimizedModel {
         private static final int VARIANT_VERTEX_BYTES = 36;
         /** Per-model variant buffers and the frame each was last used in, keyed by packed light. */
         private final Int2ObjectOpenHashMap<VertexBuffer> lightVariants = new Int2ObjectOpenHashMap<>();
-        private final Int2LongOpenHashMap lightVariantLastUse = new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
+        private final Int2LongOpenHashMap lightVariantLastUse = new Int2LongOpenHashMap();
         private long lightVariantBytes;
         private static long liveLightVariantBytes;
         private static int lightVariantBuildsThisFrame;
