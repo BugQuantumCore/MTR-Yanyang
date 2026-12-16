@@ -66,13 +66,12 @@ public final class ModEventBusClient {
 		BLOCK_COLORS.forEach(consumer -> consumer.accept(event));
 	}
 
-	/**
-	 * The custom-resource reload runs once the block atlas has been stitched. The atlas was
-	 * renamed from {@code textures/atlas/blocks.png} to
-	 * {@code textures/atlas/block_textures.png} in 1.21.2, so a literal {@code blocks.png}
-	 * suffix never matched on 1.21.4 and {@code CustomResourceLoader.reload()} never ran:
-	 * no vehicles, signs or rails loaded at all. Compare against the version's own constant.
-	 */
+	// The custom-resource reload runs once the block atlas has been stitched. The atlas
+	// was renamed from textures/atlas/blocks.png to textures/atlas/block_textures.png in
+	// 1.21.2, so a literal blocks.png suffix never matched on 1.21.4 and
+	// CustomResourceLoader.reload() never ran: no vehicles, signs or rails loaded at all.
+	// Compare against the version's own constant. (Line comments only: the whole file sits
+	// inside a Stonecutter comment scope, which a block comment's closer would end early.)
 	@SubscribeEvent
 	public static void resourceReload(TextureAtlasStitchedEvent event) {
 		if (resourceReloadRunnable != null && event.getAtlas().location().equals(InventoryMenu.BLOCK_ATLAS)) {

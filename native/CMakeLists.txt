@@ -100,7 +100,9 @@ if(NOT MSVC)
     # MinSizeRel keep their own defaults. -DNDEBUG is pinned the same way: it
     # drops the assert() side effects and is what CMake's Release sets by
     # default. Debug builds keep assertions.
-    add_compile_options($<$<CONFIG:Release>:-O3;-DNDEBUG>)
+    # (One flag per generator expression: an unescaped ';' inside a genex is
+    # split into separate arguments before the expression is evaluated.)
+    add_compile_options($<$<CONFIG:Release>:-O3> $<$<CONFIG:Release>:-DNDEBUG>)
 
     # -fno-math-errno: std::sqrt becomes the inline square-root instruction
     #   instead of a libm call followed by an errno check. Only the errno side
@@ -195,8 +197,8 @@ else()
     # wr_* entry points and the JNI exports survive. /arch is left at the
     # x64 default (SSE2): /arch:AVX2 is not safe for the CPUs the mod targets
     # and would have to be validated against the goldens first.
-    add_compile_options($<$<CONFIG:Release>:/O2;/DNDEBUG> /Gy /Gw)
-    add_link_options($<$<CONFIG:Release>:/INCREMENTAL:NO;/OPT:REF;/OPT:ICF>)
+    add_compile_options($<$<CONFIG:Release>:/O2> $<$<CONFIG:Release>:/DNDEBUG> /Gy /Gw)
+    add_link_options($<$<CONFIG:Release>:/INCREMENTAL:NO> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 
 # Local benchmarking only: -march=native lets the compiler use this machine's
