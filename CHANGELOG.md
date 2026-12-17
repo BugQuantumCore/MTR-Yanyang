@@ -21,7 +21,7 @@ Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previousl
   - `serializeExit` 对 ≤8 个 Latin-1 字符 / ≤4 个任意字符的名字保持历史编码（旧 NBT 选择仍有效），更长的名字改为 FNV-1a 哈希（此前超过 8 字符的名字头部被丢弃、字节互相覆盖，「North Exit 1」与「South Exit 1」是同一个 id，选中一个即两个同时画出）。
   - `getStationExits` 按 1 s 缓存；新增 `SignResource#clearCaches`，断开连接 / 切换维度时清空站名牌缓存（此前同坐标的牌子会继续渲染上一个世界的车站 / 站台数据）。
 - **全仓审查修复**：
-  - NeoForge 1.21.4：方块贴图集自 1.21.2 起改名 `block_textures.png`，`ModEventBusClient` 仍匹配 `blocks.png`，`CustomResourceLoader.reload()` 从未触发——1.21.4 NeoForge 下不加载任何载具 / 标牌 / 轨道。改为与 `InventoryMenu.BLOCK_ATLAS` 比较。
+  - NeoForge 1.21.4：方块贴图集自 1.21.2 起改名 `block_textures.png`，`ModEventBusClient` 仍匹配 `blocks.png`，`CustomResourceLoader.reload()` 从未触发——1.21.4 NeoForge 下不加载任何载具 / 标牌 / 轨道。改为同时匹配新旧贴图集路径名（两版本持有该路径的常量不同：1.21.1 的 `InventoryMenu.BLOCK_ATLAS`、1.21.2+ 的 `TextureAtlas.LOCATION_BLOCKS`，而该文件整体处于 Stonecutter 注释作用域内无法再放版本指令）。
   - 碰撞箱：车体包围盒原先按地板 / 门位的 `addBox` 映射重算，而该映射与网格顶点的实际摆放并不一致（离中心摆放的部件会镜像到车体另一端）。现从车辆实际绘制的网格分组读取顶点包围盒（`NewOptimizedModelGroup#vertexBounds`），壳体与屏幕上的车体一致；仍按车辆声明包络夹取。
   - 红石驱动的双面信号机只封锁正面轨道：`checkForRedstoneUpdate` 在循环内被第一面启动冷却，第二面的 id 永远被拒；移到循环之后。
   - Beryl 切换后 OBJ 模型消失：原生解析的 OBJ 没有 GL 顶点缓冲，切换后的重载再次把它们原生重建；Beryl 激活时改走（双路径的）javagl 解析。

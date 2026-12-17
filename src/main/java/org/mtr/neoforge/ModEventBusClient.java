@@ -4,7 +4,6 @@ package org.mtr.neoforge;
 
 /*import net.minecraft.client.KeyMapping;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -70,11 +69,15 @@ public final class ModEventBusClient {
 	// was renamed from textures/atlas/blocks.png to textures/atlas/block_textures.png in
 	// 1.21.2, so a literal blocks.png suffix never matched on 1.21.4 and
 	// CustomResourceLoader.reload() never ran: no vehicles, signs or rails loaded at all.
-	// Compare against the version's own constant. (Line comments only: the whole file sits
-	// inside a Stonecutter comment scope, which a block comment's closer would end early.)
+	// Both names are accepted: the constants that hold them differ per version
+	// (InventoryMenu.BLOCK_ATLAS before 1.21.2, TextureAtlas.LOCATION_BLOCKS after) and
+	// this file cannot carry a Stonecutter directive of its own. (Line comments only: the
+	// whole file sits inside a Stonecutter comment scope, which a block comment's closer
+	// would end early.)
 	@SubscribeEvent
 	public static void resourceReload(TextureAtlasStitchedEvent event) {
-		if (resourceReloadRunnable != null && event.getAtlas().location().equals(InventoryMenu.BLOCK_ATLAS)) {
+		final String atlasPath = event.getAtlas().location().getPath();
+		if (resourceReloadRunnable != null && (atlasPath.endsWith("/blocks.png") || atlasPath.endsWith("/block_textures.png"))) {
 			resourceReloadRunnable.run();
 		}
 	}
