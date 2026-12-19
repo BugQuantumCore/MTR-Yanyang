@@ -2,7 +2,7 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
-## 未发布（基于 yanyang.23）
+## 4.1.0-beta-2.yanyang.24 (2026-12-19)
 
 - **列车、电梯与 3D 轨道模型在夜晚 / 隧道中不再高亮（真实方块光照）**：原版 4.1 的模型绘制把「方块光与天空光的较大者」这一个 0–15 标量作为颜色乘数，叠在顶点里烘焙的「全亮」光照贴图坐标上——天空光在夜晚会随时间变暗，但标量不知道光来自哪一路，露天下列车采样到天空光 15 就按全亮绘制，午夜的车体仍是白天亮度；光影包则直接把顶点里烘焙的方块光 15 当成满级火把光。现在：
   - `PositionAndRotation#light`（列车、转向架、电梯）与 3D 轨道模型改为真正的 `LightTexture.pack(blockLight, skyLight)`，所有渲染路径（纯 OpenGL、VulkanMod / Beryl 合批重放、Radiance 捕获重放、电梯 `ModelPart` 四边形）都拿到真实的方块 / 天空光分量，光照贴图按时间变暗，光影包按真实光计算。
