@@ -1,8 +1,8 @@
 {
-  "run_id": "48566754887",
-  "source_sha": "c4555ed97e56fa63db02b142e4fb57e576e9ce2e",
-  "tag": "4.1.0-beta-2.yanyang.23",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.23 — 指示牌与贴图修复、碰撞箱贴合车体、遮雨罩上游同步",
+  "run_id": "50472395383",
+  "source_sha": "e75c3ab9adfd5e6bef838b2f754e4ecfc2f781c3",
+  "tag": "4.1.0-beta-2.yanyang.24",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.24 — 夜间真实光照、站名牌与出口牌修复、NeoForge 1.21.4 重载修复、原生 O3 构建",
   "notes_file": "notes.md",
   "prerelease": false
 }
