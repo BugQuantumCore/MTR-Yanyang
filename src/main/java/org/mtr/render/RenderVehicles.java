@@ -119,6 +119,11 @@ public final class RenderVehicles {
                                 }
                         }
 
+                        // Hoisted from the per-car loop: the held key and this vehicle's boarding
+                        // permission do not change between cars, and querying the player's hands
+                        // for every car of every vehicle in view ran once per car per frame.
+                        final ItemDriverKey driverKey = canRide && !VehicleRidingMovement.isRiding(vehicle.getId()) ? VehicleRidingMovement.getValidHoldingKey(vehicle.vehicleExtraData.getDepotId()) : null;
+
                         // Used to store gangway or barrier connection positions of the previously iterated car
                         final ObjectArrayList<PreviousConnectionPositions> previousGangwayPositionsList = new ObjectArrayList<>();
                         final ObjectArrayList<PreviousConnectionPositions> previousBarrierPositionsList = new ObjectArrayList<>();
@@ -229,7 +234,6 @@ public final class RenderVehicles {
                                         // body geometry. Skipped for the vehicle the player is riding (the rider walks
                                         // freely inside the car) and for cars far from the camera (their boxes would
                                         // never be queried).
-                                        final ItemDriverKey driverKey = canRide && !VehicleRidingMovement.isRiding(vehicle.getId()) ? VehicleRidingMovement.getValidHoldingKey(vehicle.vehicleExtraData.getDepotId()) : null;
                                         final boolean canBoardWithKey = driverKey != null && (driverKey.canBoardAnyVehicle || vehicle.vehicleExtraData.getIsManualAllowed());
                                         if (!ridingAnyVehicle[0] && distanceFromCamera <= 128) {
                                                 registerCarCollisionBoxes(vehicle.getId(), carNumber, clientWorld, absoluteVehicleCarPositionAndRotation, vehicleResourceCache, openDoorways);

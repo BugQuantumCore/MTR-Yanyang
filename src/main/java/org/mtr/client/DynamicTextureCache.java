@@ -67,6 +67,13 @@ public class DynamicTextureCache implements IGui {
          */
         @Nullable
         private volatile Font[] fonts;
+        /**
+         * After all bundled fonts failed to load, wait this long before trying again: each
+         * key requested every frame used to re-read all four (missing/corrupt) font files
+         * on the worker, flooding the log and starving texture generation.
+         */
+        private static final long FONT_LOAD_RETRY_DELAY_MILLIS = 5000;
+        private volatile long nextFontLoadMillis;
 
         private final Object2ObjectLinkedOpenHashMap<String, DynamicResource> dynamicResources = new Object2ObjectLinkedOpenHashMap<>();
         /**
@@ -101,6 +108,7 @@ public class DynamicTextureCache implements IGui {
          */
         public synchronized void reload() {
                 fonts = null;
+                nextFontLoadMillis = 0;
                 refresh();
         }
 
@@ -296,23 +304,39 @@ public class DynamicTextureCache implements IGui {
                 final Graphics2D graphics2D = image.createGraphics();
                 graphics2D.setColor(Color.WHITE);
                 graphics2D.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                final float[] rowScales = oneRow ? null : new float[rowCount];
+                float rowStartImage = padding;
+                if (!oneRow) {
+                        // Rows are scaled UNIFORMLY to fit: the vertical factor is set by the
+                        // available height, and a row that would overflow the width shrinks
+                        // by the same factor on both axes. The previous anisotropic stretch
+                        // (scaleX = textWidth / textWidths) squeezed long Latin names to a
+                        // fraction of their height and, because CJK glyphs are square, hit
+                        // Chinese text hardest — six-character names rendered at 0.6 of
+                        // their width read as smeared glyphs ("乱码"). An empty row has no
+                        // scale (0/0 used to become a NaN transform).
+                        //
+                        // The vertical cursor must follow the SCALED row slots: every row has
+                        // its own uniform scale (a long Latin translation shrinks while the
+                        // CJK row above it does not), and an unscaled cursor scaled by the
+                        // current row's factor placed later rows on top of earlier ones.
+                        final float scaleY = (float) imageHeight / height;
+                        float totalScaledHeight = 0;
+                        for (int index = 0; index < rowCount; index++) {
+                                final float scale = textWidths[index] > 0 ? Math.min(scaleY, maxWidth / (float) textWidths[index]) : scaleY;
+                                rowScales[index] = scale;
+                                totalScaledHeight += fontSizes[index] * LINE_HEIGHT_MULTIPLIER * scale;
+                        }
+                        rowStartImage = padding + Math.max(0, (imageHeight - totalScaledHeight) / 2);
+                }
                 int textOffset = 0;
+                float yImage = rowStartImage;
                 for (int index = 0; index < rowCount; index++) {
                         if (oneRow) {
                                 graphics2D.drawString(attributedStrings[index].getIterator(), textOffset, height / LINE_HEIGHT_MULTIPLIER);
                                 textOffset += textWidths[index] + padding;
                         } else {
-                                // Rows are scaled UNIFORMLY to fit: the vertical factor is set by the
-                                // available height, and a row that would overflow the width shrinks
-                                // by the same factor on both axes. The previous anisotropic stretch
-                                // (scaleX = textWidth / textWidths) squeezed long Latin names to a
-                                // fraction of their height and, because CJK glyphs are square, hit
-                                // Chinese text hardest — six-character names rendered at 0.6 of
-                                // their width read as smeared glyphs ("乱码"). An empty row has no
-                                // scale (0/0 used to become a NaN transform).
-                                final float scaleY = (float) imageHeight / height;
-                                final float textWidth = Math.min(maxWidth, textWidths[index] * scaleY);
-                                final float scale = textWidths[index] > 0 ? Math.min(scaleY, textWidth / textWidths[index]) : scaleY;
+                                final float scale = rowScales[index];
                                 final float drawnWidth = textWidths[index] * scale;
                                 final AffineTransform uniform = new AffineTransform();
                                 uniform.concatenate(AffineTransform.getScaleInstance(scale, scale));
@@ -320,8 +344,8 @@ public class DynamicTextureCache implements IGui {
                                 // getOffset(0, w) yields 0 / -w/2 / -w: negate the slack so LEFT, CENTER and
                                 // RIGHT place the row at the left edge, centred, or at the right edge.
                                 final float xImage = horizontalAlignment.getOffset(0, drawnWidth - width) + padding;
-                                graphics2D.drawString(attributedStrings[index].getIterator(), xImage / scale, textOffset + fontSizes[index] + padding / scale);
-                                textOffset += (int) (fontSizes[index] * LINE_HEIGHT_MULTIPLIER);
+                                graphics2D.drawString(attributedStrings[index].getIterator(), xImage / scale, yImage / scale + fontSizes[index]);
+                                yImage += fontSizes[index] * LINE_HEIGHT_MULTIPLIER * scale;
                         }
                 }
 
@@ -490,6 +514,9 @@ public class DynamicTextureCache implements IGui {
         private boolean loadFonts(long requestEpoch) {
                 Font[] loadedFonts = fonts;
                 if (loadedFonts == null) {
+                        if (System.currentTimeMillis() < nextFontLoadMillis) {
+                                return false;
+                        }
                         // Latin base font, then the CJK fonts in language order (SC before TC by
                         // default). Each missing one is simply skipped: the bundled SC font
                         // covers every Simplified character the TC font lacks (们 这 说 场 换 轨 …
@@ -509,7 +536,9 @@ public class DynamicTextureCache implements IGui {
                                 }
                         }
                         if (list.isEmpty()) {
-                                // Nothing loaded yet: a later generation retries.
+                                // Nothing loaded yet: a later generation retries, but not for
+                                // every queued texture on every frame while the files stay bad.
+                                nextFontLoadMillis = System.currentTimeMillis() + FONT_LOAD_RETRY_DELAY_MILLIS;
                                 return false;
                         }
                         loadedFonts = list.toArray(new Font[0]);

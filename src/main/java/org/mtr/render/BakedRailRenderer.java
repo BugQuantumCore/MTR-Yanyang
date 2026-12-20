@@ -419,6 +419,7 @@ public final class BakedRailRenderer implements IGui {
                 BATCHES.values().forEach(Batch::close);
                 BATCHES.clear();
                 BAKED.clear();
+                READY_BATCHES.clear();
                 UNBAKEABLE.clear();
                 totalBakedVertices = 0;
                 cachedLevel = null;

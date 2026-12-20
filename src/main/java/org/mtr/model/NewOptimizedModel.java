@@ -132,6 +132,14 @@ public final class NewOptimizedModel {
         private static final int MAX_LIGHT_VARIANTS_PER_MODEL = 4;
         private static final long LIGHT_VARIANT_BUDGET_BYTES = 64L << 20;
         private static final int MAX_LIGHT_VARIANT_BUILDS_PER_FRAME = 16;
+        /**
+         * Wall-clock allowance for building light variants per frame. The count cap alone let
+         * sixteen large models be replayed and uploaded synchronously inside one frame (tens
+         * of thousands of vertices => visible stutter when several cars enter a new light
+         * level together); past the allowance the instances keep the colour-dimmed fallback
+         * and their variant is built on a later frame.
+         */
+        private static final long LIGHT_VARIANT_BUILD_BUDGET_NANOS = 1_000_000L;
         /** NEW_ENTITY stride, the bytes one vertex of a variant occupies. */
         private static final int VARIANT_VERTEX_BYTES = 36;
         /** Per-model variant buffers and the frame each was last used in, keyed by packed light. */
@@ -140,6 +148,7 @@ public final class NewOptimizedModel {
         private long lightVariantBytes;
         private static long liveLightVariantBytes;
         private static int lightVariantBuildsThisFrame;
+        private static long lightVariantBuildDeadlineNanos;
         private static long lightVariantFrame;
         /** Global LRU of every live variant (oldest first), for the byte budget. */
         private static final ArrayDeque<LightVariantEntry> LIGHT_VARIANT_LRU = new ArrayDeque<>();
@@ -154,6 +163,7 @@ public final class NewOptimizedModel {
         public static void resetLightVariantBuildBudget() {
                 lightVariantBuildsThisFrame = 0;
                 lightVariantFrame++;
+                lightVariantBuildDeadlineNanos = System.nanoTime() + LIGHT_VARIANT_BUILD_BUDGET_NANOS;
         }
 
         /**
@@ -177,7 +187,7 @@ public final class NewOptimizedModel {
                         lightVariantLastUse.put(packedLight, lightVariantFrame);
                         return cached;
                 }
-                if (capturedVertices == null || lightVariantBuildsThisFrame >= MAX_LIGHT_VARIANT_BUILDS_PER_FRAME) {
+                if (capturedVertices == null || lightVariantBuildsThisFrame >= MAX_LIGHT_VARIANT_BUILDS_PER_FRAME || System.nanoTime() >= lightVariantBuildDeadlineNanos) {
                         return null;
                 }
                 // Per-model cap: retire the variant that has gone unused the longest, but
@@ -682,6 +692,19 @@ public final class NewOptimizedModel {
                         shaderProgram.apply();
                 }
                 return buffer;
+        }
+
+        /**
+         * Bind another buffer of the same model inside a {@link #begin} group without
+         * re-priming the default uniforms: the shader program and its group-level uniforms
+         * are unchanged, only the VAO changes. Re-applying the whole default uniform set on
+         * every base/variant switch put {@code setDefaultUniforms}/{@code apply} back into
+         * the per-instance loop that the plain-GL path exists to avoid.
+         */
+        public void bindVariant(@Nullable VertexBuffer buffer) {
+                if (buffer != null) {
+                        buffer.bind();
+                }
         }
 
         /**

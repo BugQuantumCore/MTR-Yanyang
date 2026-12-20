@@ -96,11 +96,20 @@ public class RouteMapGenerator implements IGui {
 		try {
 			final int scale = fullPixel ? 1 : PIXEL_SCALE;
 			final int newMaxWidth = maxWidth / scale;
+			// Callers such as scrolling train displays pass Integer.MAX_VALUE for "unbounded";
+			// multiplying that by the supersample factor overflowed to a negative width and made
+			// every full-pixel display generate an empty image.
+			final int rasterMaxWidth = (int) Math.min(Integer.MAX_VALUE, (long) newMaxWidth * PIXEL_SUPERSAMPLE);
 			final int[] dimensions = new int[2];
-			final byte[] raster = DynamicTextureCache.instance.getTextPixels(text, dimensions, newMaxWidth * PIXEL_SUPERSAMPLE, Integer.MAX_VALUE, (int) Math.round(PIXEL_RESOLUTION * PIXEL_SUPERSAMPLE * (cjkSizeRatio > 0 ? cjkSizeRatio + 1 : 1)), (int) Math.round(PIXEL_RESOLUTION * PIXEL_SUPERSAMPLE * (cjkSizeRatio < 0 ? 1 - cjkSizeRatio : 1)), 0, HorizontalAlignment.CENTER);
+			final byte[] raster = DynamicTextureCache.instance.getTextPixels(text, dimensions, rasterMaxWidth, Integer.MAX_VALUE, (int) Math.round(PIXEL_RESOLUTION * PIXEL_SUPERSAMPLE * (cjkSizeRatio > 0 ? cjkSizeRatio + 1 : 1)), (int) Math.round(PIXEL_RESOLUTION * PIXEL_SUPERSAMPLE * (cjkSizeRatio < 0 ? 1 - cjkSizeRatio : 1)), 0, HorizontalAlignment.CENTER);
 			final byte[] pixels = downsample(raster, dimensions, PIXEL_SUPERSAMPLE);
 			final int width = Math.min(newMaxWidth, dimensions[0]) * scale;
 			final int height = dimensions[1] * scale;
+			if (width <= 0 || height <= 0) {
+				// Fonts not loaded yet: return no image instead of constructing a 0-sized
+				// NativeImage (which throws and logs an error flood every frame).
+				return null;
+			}
 
 			final NativeImage nativeImage = new NativeImage(NativeImage.Format.RGBA, width, height, false);
 			nativeImage.fillRect(0, 0, width, height, 0);
@@ -793,11 +802,23 @@ public class RouteMapGenerator implements IGui {
 		final int width = (rasterWidth + factor - 1) / factor;
 		final int height = (rasterHeight + factor - 1) / factor;
 		final byte[] out = new byte[width * height];
-		for (int y = 0; y < rasterHeight; y++) {
-			for (int x = 0; x < rasterWidth; x++) {
-				// Rounded quarter (for factor 2) of one sample: a single fully covered sample of a
-				// block then reaches the 25% threshold exactly.
-				out[(y / factor) * width + x / factor] += (byte) (((raster[y * rasterWidth + x] & 0xFF) + factor * factor / 2) / (factor * factor));
+		// Accumulate into an int and clamp: adding per-sample quarter values straight into the
+		// byte wrapped a fully covered 2×2 block (4 × 64 = 256) to 0, punching holes in solid
+		// glyph strokes on dot-matrix displays. Partial edge blocks are averaged over the
+		// samples they actually contain.
+		for (int blockY = 0; blockY < height; blockY++) {
+			final int yEnd = Math.min((blockY + 1) * factor, rasterHeight);
+			for (int blockX = 0; blockX < width; blockX++) {
+				final int xEnd = Math.min((blockX + 1) * factor, rasterWidth);
+				int sum = 0;
+				int count = 0;
+				for (int y = blockY * factor; y < yEnd; y++) {
+					for (int x = blockX * factor; x < xEnd; x++) {
+						sum += raster[y * rasterWidth + x] & 0xFF;
+						count++;
+					}
+				}
+				out[blockY * width + blockX] = (byte) (count == 0 ? 0 : Math.min(255, (sum + count / 2) / count));
 			}
 		}
 		dimensions[0] = width;

@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.mtr.MTR;
 import org.mtr.core.data.Vehicle;
 import org.mtr.core.data.VehicleCar;
 import org.mtr.data.VehicleExtension;
@@ -79,14 +80,21 @@ public final class VehicleWeatherCover {
                 final double playerY = clientPlayerEntity.getY();
                 final double playerZ = clientPlayerEntity.getZ();
                 MinecraftClientData.getInstance().vehicles.forEach(vehicle -> {
-                        final Vehicle.PositionAndTiltAngle headPosition = vehicle.getHeadPositionAndTiltAngle();
-                        if (headPosition != null && Math.abs(headPosition.position().x() - playerX) + Math.abs(headPosition.position().y() - playerY) + Math.abs(headPosition.position().z() - playerZ) > REFERENCE_DISTANCE + vehicle.vehicleExtraData.getTotalVehicleLength() * 2) {
-                                return;
-                        }
+                        try {
+                                final Vehicle.PositionAndTiltAngle headPosition = vehicle.getHeadPositionAndTiltAngle();
+                                if (headPosition != null && Math.abs(headPosition.position().x() - playerX) + Math.abs(headPosition.position().y() - playerY) + Math.abs(headPosition.position().z() - playerZ) > REFERENCE_DISTANCE + vehicle.vehicleExtraData.getTotalVehicleLength() * 2) {
+                                        return;
+                                }
 
-                        final ObjectArrayList<ObjectObjectImmutablePair<VehicleCar, ObjectArrayList<Vehicle.BogiePosition>>> vehicleCarsAndPositions = vehicle.getSmoothedVehicleCarsAndPositions(0);
-                        for (int carNumber = 0; carNumber < vehicleCarsAndPositions.size(); carNumber++) {
-                                addCachedWeatherCover(newCachedWeatherCovers, vehicle, vehicleCarsAndPositions.get(carNumber), carNumber);
+                                final ObjectArrayList<ObjectObjectImmutablePair<VehicleCar, ObjectArrayList<Vehicle.BogiePosition>>> vehicleCarsAndPositions = vehicle.getSmoothedVehicleCarsAndPositions(0);
+                                for (int carNumber = 0; carNumber < vehicleCarsAndPositions.size(); carNumber++) {
+                                        addCachedWeatherCover(newCachedWeatherCovers, vehicle, vehicleCarsAndPositions.get(carNumber), carNumber);
+                                }
+                        } catch (RuntimeException e) {
+                                // One malformed vehicle state must not break the client tick / the
+                                // snapshot for every other train; its weather cover is skipped until
+                                // its data is consistent again.
+                                MTR.LOGGER.warn("Skipping weather cover for vehicle [{}]: {}", vehicle.getId(), e.getMessage());
                         }
                 });
                 cachedWeatherCovers = List.copyOf(newCachedWeatherCovers);
@@ -115,6 +123,12 @@ public final class VehicleWeatherCover {
                         final Vehicle.PositionAndTiltAngle positionAndTiltAngle2 = bogiePosition.positionAndTiltAngle2();
                         bogiePositions.add(new PositionAndRotation(positionAndTiltAngle1.position(), positionAndTiltAngle2.position(), positionAndTiltAngle1.tiltAngle() * tiltMultiplier, positionAndTiltAngle2.tiltAngle() * tiltMultiplier, true));
                 });
+                if (bogiePositions.isEmpty()) {
+                        // PositionAndRotation with no bogie falls back to (0, 0, 0): that would
+                        // shelter the world origin under a cover for a car whose pose is not
+                        // resolved yet. Skip until its bogies are known.
+                        return;
+                }
                 final PositionAndRotation positionAndRotation = new PositionAndRotation(bogiePositions, vehicleCar, vehicle.getTransportMode().hasPitchAscending || vehicle.getTransportMode().hasPitchDescending);
                 final double[] longestDimensions = vehicle.persistentVehicleData.longestDimensions;
                 final double longestDimension = (carNumber < longestDimensions.length ? longestDimensions[carNumber] : Math.max(vehicleCar.getLength(), vehicleCar.getWidth())) + WEATHER_COVER_CHECK_PADDING;

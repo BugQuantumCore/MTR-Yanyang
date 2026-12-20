@@ -2,6 +2,15 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 未发布
+
+- **站名牌 / 指示牌 / PIDS / 路线图多行动态文字排版修复**：`DynamicTextureCache#getTextPixels` 在 yanyang.24 改为「逐行等比缩放」后，每行基线仍用未缩放的 `textOffset` 再乘当前行的 `scale`，不同宽度的行（例如短中文 + 长英文站名）会挤到同一高度：行距按该行比例收缩后与上一行重叠、整块文字偏向顶部。现在先对每行求出实际缩放比例并累计**缩放后的行高**，把整块文字在可用高度内垂直居中，再按行绘制；未触发宽度收缩时与原布局逐像素一致。
+- **点阵显示屏（滚动文字）修复**：`RouteMapGenerator#downsample` 把 2×2 样本值直接累加进 `byte`，四个全亮样本合计 256 溢出回绕为 0，实心笔画内部反而出现空洞；现改为 `int` 累加、四舍五入并夹取到 255，边缘不完整块按实际样本数平均。`generatePixelatedText` 在 `fullPixel=true` 且调用方传 `Integer.MAX_VALUE` 时 `newMaxWidth * 2` 溢出为负，整块显示屏空白；现饱和到 `Integer.MAX_VALUE`。字体尚未就绪时不再构造 0 尺寸的 `NativeImage`。
+- **指示牌出站口标识字母修复**：`SignResource#getStationExits` 的子出口条目现在也创建归一化后的副本（而不是把车站实时 `StationExit` 原对象塞进 1 秒缓存），带首尾空白 / 全角字符的出口名不会再被 `DataHelper.getSplitStationExitName` 拆成空白或过宽的标识，标识字母与子编号按 `SpecialSignStationExitRenderer#renderText` 的字体宽度正常排布。
+- **动态贴图字体加载节流**：四个捆绑字体全部读取失败时，`DynamicTextureCache#loadFonts` 接下来 5 秒内不再为每个请求重试全部字体文件，避免缺字 / 损坏资源下每帧刷日志并占满生成线程；资源重载后立即允许重试。
+- **纯 GL 光照变体构建与切换开销**：`NewOptimizedModel` 的光照变体每帧新增 1 ms 时间预算（原仅限制 16 个），避免同一帧内连续重放并上传多个大模型造成尖峰；同一 `(模型, 阶段)` 组内切换基础 / 变体 VBO 改用 `bindVariant` 只绑定 VAO，不再每次重新 `setDefaultUniforms` / `apply`。
+- **其他审查修复**：`VehicleWeatherCover` 跳过尚未解析出转向架位置的车厢（此前 `PositionAndRotation` 退化为原点，会在世界原点生成虚假遮雨罩），并隔离单个异常载具；`RenderVehicles` 把司机钥匙检测从每节车厢每帧提前到每列车每帧，避免对全部车厢重复读取手持物品；`BakedRailRenderer#invalidate` 清空上一帧 `READY_BATCHES` 引用。
+
 ## 4.1.0-beta-2.yanyang.24 (2026-12-19)
 
 - **列车、电梯与 3D 轨道模型在夜晚 / 隧道中不再高亮（真实方块光照）**：原版 4.1 的模型绘制把「方块光与天空光的较大者」这一个 0–15 标量作为颜色乘数，叠在顶点里烘焙的「全亮」光照贴图坐标上——天空光在夜晚会随时间变暗，但标量不知道光来自哪一路，露天下列车采样到天空光 15 就按全亮绘制，午夜的车体仍是白天亮度；光影包则直接把顶点里烘焙的方块光 15 当成满级火把光。现在：

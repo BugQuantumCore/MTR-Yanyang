@@ -1040,7 +1040,8 @@ public class MainRenderer {
                                                 final VertexBuffer lightBuffer = renderStage.isFullBrightness ? null : newOptimizedModel.lightVariant(light);
                                                 final VertexBuffer buffer = lightBuffer == null ? baseBuffer : lightBuffer;
                                                 if (buffer != null && buffer != boundBuffer[0]) {
-                                                        boundBuffer[0] = newOptimizedModel.beginVariant(buffer, shader);
+                                                        newOptimizedModel.bindVariant(buffer);
+                                                        boundBuffer[0] = buffer;
                                                 }
                                                 final float lightMultiplier = renderStage.isFullBrightness || lightBuffer != null ? 1 : (float) PositionAndRotation.getDarkenedLightLevel(light, skyDarken) / 0xF;
                                                 if (lightBuffer == null) {

@@ -332,7 +332,14 @@ public final class SignResource extends SignResourceSchema {
 					parentExit.getDestinations().addAll(stationExit.getDestinations());
 
 					if (!exactName && listedSubExits.add(exitName)) {
-						stationExitsSorted.add(stationExit);
+						// A normalised copy like the parent: the live exit's name may carry
+						// whitespace or full-width forms that DataHelper splits into a blank /
+						// wrong identifier (the tile's letter then renders empty or too wide),
+						// and the 1 s cache must never hand out live client data.
+						final StationExit newSubExit = new StationExit();
+						newSubExit.setName(exitName);
+						newSubExit.getDestinations().addAll(stationExit.getDestinations());
+						stationExitsSorted.add(newSubExit);
 					}
 				}
 			}
