@@ -50,6 +50,7 @@ public final class VehicleWeatherCover {
 
         /** Immutable; replaced atomically by {@link #tick()}, read from any thread. */
         private static volatile List<CachedWeatherCover> cachedWeatherCovers = List.of();
+        private static long lastBadVehicleWarnMillis;
 
         /**
          * @return whether the world position is under a train car's weather cover
@@ -93,8 +94,12 @@ public final class VehicleWeatherCover {
                         } catch (RuntimeException e) {
                                 // One malformed vehicle state must not break the client tick / the
                                 // snapshot for every other train; its weather cover is skipped until
-                                // its data is consistent again.
-                                MTR.LOGGER.warn("Skipping weather cover for vehicle [{}]: {}", vehicle.getId(), e.getMessage());
+                                // its data is consistent again. Rate-limit the report to once per 5 s.
+                                final long now = System.currentTimeMillis();
+                                if (now - lastBadVehicleWarnMillis >= 5000) {
+                                        lastBadVehicleWarnMillis = now;
+                                        MTR.LOGGER.warn("Skipping weather cover for vehicle [{}]: {}", vehicle.getId(), e.getMessage());
+                                }
                         }
                 });
                 cachedWeatherCovers = List.copyOf(newCachedWeatherCovers);

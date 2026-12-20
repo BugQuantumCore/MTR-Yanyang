@@ -22,7 +22,14 @@ public final class SpecialSignStationExitRenderer extends SpecialSignRouteStatio
 
 	@Override
 	protected void renderOverlayText(PoseStack matrixStack, String overlayText, ResourceLocation font, float x, float y, float zOffset, float width, float height, float padding, boolean flipText) {
-		renderText(matrixStack, overlayText, font, x, y, zOffset * 2, width - padding * 2, height);
+		final float innerWidth = width - padding * 2;
+		if (innerWidth <= 0) {
+			// No horizontal room left for the identifier: drawing with a zero/negative
+			// width makes FontRenderHelper treat the space as unlimited and the letter
+			// lands outside the tile instead of being scaled to fit.
+			return;
+		}
+		renderText(matrixStack, overlayText, font, x, y, zOffset * 2, innerWidth, height);
 	}
 
 	@Override
@@ -60,6 +67,9 @@ public final class SpecialSignStationExitRenderer extends SpecialSignRouteStatio
 	}
 
 	public static void renderText(PoseStack matrixStack, String stationExitName, ResourceLocation font, float x, float y, float zOffset, float width, float height) {
+		if (width <= 0 || height <= 0) {
+			return;
+		}
 		final String[] stationExitNameSplit = DataHelper.getSplitStationExitName(stationExitName);
 		final float textSize = height * GuiHelper.MINECRAFT_FONT_SIZE / GuiHelper.MINECRAFT_TEXT_LINE_HEIGHT;
 		// Measured with the sign's own font: the widths place the sub-number after the identifier,

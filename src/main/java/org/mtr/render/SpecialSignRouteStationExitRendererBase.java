@@ -81,7 +81,13 @@ public abstract class SpecialSignRouteStationExitRendererBase<T> extends Special
 			final String dataName = dataNames[i];
 
 			if (textWidth > 0) {
-				deferredRenders.add(matrixStack -> renderOverlayText(matrixStack, dataName, font, textStart, y1 + height / 2, zOffset, textureWidth, height, signSize * SignResource.SMALL_SIGN_PADDING, flipText));
+				// Exit tiles are shrunk horizontally by `scale` when several share one sign,
+				// while the padding was passed unscaled: width - 2 * padding went negative and
+				// renderText computed a negative horizontal scale (letters overlapped / ran off
+				// the tile). Scale the inner padding with the tile. Width-calculated tiles keep
+				// their existing unscaled padding.
+				final float overlayPadding = signSize * SignResource.SMALL_SIGN_PADDING * (calculateTextWidths() ? 1 : scale);
+				deferredRenders.add(matrixStack -> renderOverlayText(matrixStack, dataName, font, textStart, y1 + height / 2, zOffset, textureWidth, height, overlayPadding, flipText));
 			}
 
 			x1 += textureWidth + paddingBetweenTiles * scale;
