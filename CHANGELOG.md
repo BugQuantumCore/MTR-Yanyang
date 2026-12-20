@@ -2,7 +2,7 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
-## 未发布
+## 4.1.0-beta-2.yanyang.25 (2026-12-20)
 
 - **站名牌 / 指示牌 / PIDS / 路线图多行动态文字排版修复**：`DynamicTextureCache#getTextPixels` 在 yanyang.24 改为「逐行等比缩放」后，每行基线仍用未缩放的 `textOffset` 再乘当前行的 `scale`，不同宽度的行（例如短中文 + 长英文站名）会挤到同一高度：行距按该行比例收缩后与上一行重叠、整块文字偏向顶部。现在先对每行求出实际缩放比例并累计**缩放后的行高**，把整块文字在可用高度内垂直居中，再按行绘制；未触发宽度收缩时与原布局逐像素一致。
 - **点阵显示屏（滚动文字）修复**：`RouteMapGenerator#downsample` 把 2×2 样本值直接累加进 `byte`，四个全亮样本合计 256 溢出回绕为 0，实心笔画内部反而出现空洞；现改为 `int` 累加、四舍五入并夹取到 255，边缘不完整块按实际样本数平均。`generatePixelatedText` 在 `fullPixel=true` 且调用方传 `Integer.MAX_VALUE` 时 `newMaxWidth * 2` 溢出为负，整块显示屏空白；现饱和到 `Integer.MAX_VALUE`。字体尚未就绪时不再构造 0 尺寸的 `NativeImage`。
