@@ -1,8 +1,8 @@
 {
-  "run_id": "50472395383",
-  "source_sha": "e75c3ab9adfd5e6bef838b2f754e4ecfc2f781c3",
-  "tag": "4.1.0-beta-2.yanyang.24",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.24 — 夜间真实光照、站名牌与出口牌修复、NeoForge 1.21.4 重载修复、原生 O3 构建",
+  "run_id": "50638130751",
+  "source_sha": "a7b0952cb6219846fdf08d26aa9ff056962b7a6f",
+  "tag": "4.1.0-beta-2.yanyang.25",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.25 — 站名牌与出站口标识文字显示修复、纯 OpenGL 渲染稳定性优化",
   "notes_file": "notes.md",
   "prerelease": false
 }
