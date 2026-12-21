@@ -1,8 +1,8 @@
 {
-  "run_id": "50638130751",
-  "source_sha": "a7b0952cb6219846fdf08d26aa9ff056962b7a6f",
-  "tag": "4.1.0-beta-2.yanyang.25",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.25 — 站名牌与出站口标识文字显示修复、纯 OpenGL 渲染稳定性优化",
+  "run_id": "50777585022",
+  "source_sha": "d25e7095e0da1de8d92e52e98c085b037ab154f0",
+  "tag": "4.1.0-beta-2.yanyang.26",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.26 — 审查问题修复：内存/加载性能、原生无 JNI、服务端校验、TSC 与资源包创建器",
   "notes_file": "notes.md",
   "prerelease": false
 }
