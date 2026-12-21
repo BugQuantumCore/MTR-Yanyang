@@ -86,7 +86,10 @@ public final class DirectionsRequest extends DirectionsRequestSchema {
 				.filter(checkStation -> checkStation.getName().equalsIgnoreCase(stationName) || Arrays.stream(checkStation.getName().split("\\|")).anyMatch(namePart -> namePart.equalsIgnoreCase(stationName)))
 				.findFirst()
 				.orElse(null);
-			if (station != null) {
+			// A station can exist without any platform (created before its platforms were
+			// placed, or all platforms removed). Dividing by an empty savedRails list threw
+			// ArithmeticException; skip the station and fall through to the other resolvers.
+			if (station != null && !station.savedRails.isEmpty()) {
 				long xTotal = 0;
 				long yTotal = 0;
 				long zTotal = 0;

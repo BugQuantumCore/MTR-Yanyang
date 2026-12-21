@@ -47,12 +47,18 @@ public final class ConnectionScanAlgorithmProcessor extends RefreshableObject<Ob
 			if (directionsRequestCount == 0) {
 				return 0;
 			} else {
+				// Snapshot and clear the queue BEFORE resolving positions: if one request
+				// throws, the queue must not keep the same failing entries forever, and
+				// `requests` must remain a usable (empty) array for the later steps.
+				requests = new Request[0];
+				final ObjectArrayList<DirectionsRequest> pendingRequests = new ObjectArrayList<>(directionsRequests);
+				directionsRequests.clear();
 				// Map requests to array
-				requests = new Request[directionsRequestCount];
+				final Request[] builtRequests = new Request[pendingRequests.size()];
 				final long millis = System.currentTimeMillis();
-				for (int i = 0; i < directionsRequestCount; i++) {
-					final DirectionsRequest directionsRequest = directionsRequests.get(i);
-					requests[i] = new Request(
+				for (int i = 0; i < pendingRequests.size(); i++) {
+					final DirectionsRequest directionsRequest = pendingRequests.get(i);
+					builtRequests[i] = new Request(
 						directionsRequest.getStartPosition(simulator),
 						directionsRequest.getEndPosition(simulator),
 						Math.max(millis, directionsRequest.getStartTime()),
@@ -62,7 +68,7 @@ public final class ConnectionScanAlgorithmProcessor extends RefreshableObject<Ob
 						directionsRequest.callback2
 					);
 				}
-				directionsRequests.clear();
+				requests = builtRequests;
 
 				// Generate caches
 				simulator.platforms.forEach(endPlatform -> {

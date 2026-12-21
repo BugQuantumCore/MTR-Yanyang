@@ -47,6 +47,10 @@ public final class ArrivalsRequest extends ArrivalsRequestSchema {
 	 * @param simulator simulator the request was routed to
 	 * @return populated, time-stamped response, sorted by departure time
 	 */
+	/** Bounds for client-supplied counts (the JSON schema's minimum is not enforced at runtime). */
+	private static final int MAX_COUNT_PER_PLATFORM = 100;
+	private static final int MAX_COUNT_TOTAL = 2000;
+
 	public ArrivalsResponse getArrivals(Simulator simulator) {
 		final ObjectArrayList<ArrivalResponse> arrivalResponseList = new ObjectArrayList<>();
 		final ObjectAVLTreeSet<String> visitedKeys = new ObjectAVLTreeSet<>();
@@ -64,7 +68,8 @@ public final class ArrivalsRequest extends ArrivalsRequestSchema {
 					final String key = String.format("%s_%s", platformId, siding.getId());
 					if (!visitedKeys.contains(key)) {
 						visitedKeys.add(key);
-						siding.getArrivals(simulator.getCurrentMillis(), platform, maxCountPerPlatform, arrivalResponseList);
+						final long effectivePerPlatform = Math.min(Math.max(0L, maxCountPerPlatform), MAX_COUNT_PER_PLATFORM);
+						siding.getArrivals(simulator.getCurrentMillis(), platform, effectivePerPlatform, arrivalResponseList);
 					}
 				})));
 			}
@@ -73,7 +78,8 @@ public final class ArrivalsRequest extends ArrivalsRequestSchema {
 		Collections.sort(arrivalResponseList);
 		final ArrivalsResponse arrivalsResponse = new ArrivalsResponse(simulator.getCurrentMillis());
 
-		for (int i = 0; i < (maxCountTotal <= 0 ? arrivalResponseList.size() : Math.min(arrivalResponseList.size(), maxCountTotal)); i++) {
+		final long effectiveTotal = maxCountTotal <= 0 ? MAX_COUNT_TOTAL : Math.min(maxCountTotal, MAX_COUNT_TOTAL);
+		for (int i = 0; i < Math.min(arrivalResponseList.size(), effectiveTotal); i++) {
 			arrivalsResponse.add(arrivalResponseList.get(i));
 		}
 

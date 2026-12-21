@@ -24,6 +24,16 @@ public final class MessageQueue<T> {
 	 * flag is restored and the failure is logged so the caller can react instead of silently
 	 * losing the message (see CODE_STYLES §3.14).
 	 */
+	/** Number of queued elements. */
+	public int size() {
+		return linkedBlockingDeque.size();
+	}
+
+	/** Enqueue only while the queue has fewer than {@code limit} elements. */
+	public boolean offerBounded(T object, int limit) {
+		return linkedBlockingDeque.size() < limit && linkedBlockingDeque.offer(object);
+	}
+
 	public void put(T object) {
 		try {
 			linkedBlockingDeque.put(object);

@@ -213,11 +213,11 @@ public interface Utilities {
 	}
 
 	static float clampSafe(float value, float min, float max) {
-		return Math.min(Math.max(value, min), max);
+		return Float.isNaN(value) ? min : Math.min(Math.max(value, min), max);
 	}
 
 	static double clampSafe(double value, double min, double max) {
-		return Math.min(Math.max(value, min), max);
+		return Double.isNaN(value) ? min : Math.min(Math.max(value, min), max);
 	}
 
 	/**
@@ -303,6 +303,18 @@ public interface Utilities {
 	}
 
 	@Nullable
+	/** Like {@link #loopUntilTimeout(Supplier, long)} but bounded by an absolute {@link System#nanoTime()} deadline. */
+	public static <T> T loopUntilDeadline(Supplier<T> action, long deadlineNanos) {
+		while (System.nanoTime() < deadlineNanos) {
+			final T result = action.get();
+			if (result != null) {
+				return result;
+			}
+			Thread.onSpinWait();
+		}
+		return null;
+	}
+
 	static <T> T loopUntilTimeout(Supplier<T> action, long timeoutMillis) {
 		final long startMillis = System.currentTimeMillis();
 		while (System.currentTimeMillis() - startMillis < timeoutMillis) {

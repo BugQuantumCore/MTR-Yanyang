@@ -96,6 +96,8 @@ public class Simulator extends Data implements Utilities {
 	 */
 	private static final int SIMULATION_DIFFERENCE_LOGGING_THRESHOLD = 120000;
 	private static final int MAX_PASSENGER_DIRECTIONS_REQUESTS = 512;
+	/** Maximum queued runnables (HTTP/embedding mutations) held for the simulator thread. */
+	private static final int MAX_QUEUED_RUNS = 512;
 	/**
 	 * Maximum wall-clock time a single catch-up loop may take before giving up and skipping the
 	 * simulation to the current time. Guards against ticks that take at least the wall time of the
@@ -346,7 +348,14 @@ public class Simulator extends Data implements Utilities {
 	 * crossing threads.
 	 */
 	public void run(Runnable runnable) {
-		queuedRuns.put(runnable);
+		if (!queuedRuns.offerBounded(runnable, MAX_QUEUED_RUNS)) {
+			log.warn("Simulator run queue is full ({} items); dropping request", MAX_QUEUED_RUNS);
+		}
+	}
+
+	/** Whether the run queue has reached its cap (servlets answer 503 instead of waiting). */
+	public boolean isRunQueueFull() {
+		return queuedRuns.size() >= MAX_QUEUED_RUNS;
 	}
 
 	/**
@@ -511,6 +520,8 @@ public class Simulator extends Data implements Utilities {
 		lastMillis = getCurrentMillis();
 		setCurrentMillis(lastMillis + millisElapsed);
 		currentPassengerDirectionsRequests = 0;
+		// One shared 5 ms path-generation budget for every siding/depot in this tick.
+		org.mtr.core.path.SidingPathFinder.beginSharedPathBudget(5);
 
 		try {
 			runStep("positions", () -> vehiclePositions.forEach(vehiclePositionsForTransportMode -> {
@@ -570,6 +581,7 @@ public class Simulator extends Data implements Utilities {
 					logFailure("message-" + queueObject.key, t);
 				}
 			}));
+			org.mtr.core.path.SidingPathFinder.endSharedPathBudget();
 		}
 	}
 

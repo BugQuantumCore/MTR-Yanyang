@@ -602,7 +602,7 @@ public final class Passenger extends PassengerSchema {
 		}
 
 		cooldownTime = Long.MAX_VALUE;
-		simulator.directionsFinder.addRequest(new DirectionsRequest(startPosition, endPosition, simulator.getCurrentMillis(), null, passengerDirections -> {
+		final boolean directionsQueued = simulator.directionsFinder.addRequest(new DirectionsRequest(startPosition, endPosition, simulator.getCurrentMillis(), null, passengerDirections -> {
 			if (!passengerDirections.isEmpty()) {
 				cooldownTime = 0;
 				if (preserveDestinationData) {
@@ -651,20 +651,34 @@ public final class Passenger extends PassengerSchema {
 				wait(simulator, GENERIC_COOLDOWN, true);
 			}
 		}));
+		if (!directionsQueued) {
+			// Queue full: do not leave cooldownTime at Long.MAX_VALUE (which would strand the
+			// passenger forever); retry after the normal backoff.
+			wait(simulator, RETRY_COOLDOWN, true);
+		}
 	}
 
 	private void waitForVehicle(Simulator simulator) {
 		if (currentRoute != null && currentStartPlatform != null) {
-			for (final Siding siding : simulator.sidings) {
-				final ObjectBooleanImmutablePair<@Nullable Vehicle> vehicleDetails = siding.getVehicleDetailsAtPlatform(currentRoute.getId(), currentStartPlatform.getId());
-				final Vehicle vehicle = vehicleDetails.left();
-				if (vehicleDetails.rightBoolean() && vehicle != null) {
-					sidingId = siding.getId();
-					currentSiding = siding;
-					vehicleId = vehicle.getId();
-					currentVehicle = vehicle;
-					vehicleCarNumber = -1;
-					return;
+			// Only depots serving the passenger's current route can have a vehicle on that
+			// route at this platform. Scanning every siding in the simulator (and iterating
+			// each one's full arrival list) was O(passengers x sidings x departures).
+			final it.unimi.dsi.fastutil.longs.LongOpenHashSet visitedSidingIds = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+			for (final Depot depot : currentRoute.depots) {
+				for (final Siding siding : depot.savedRails) {
+					if (!visitedSidingIds.add(siding.getId())) {
+						continue;
+					}
+					final ObjectBooleanImmutablePair<@Nullable Vehicle> vehicleDetails = siding.getVehicleDetailsAtPlatform(currentRoute.getId(), currentStartPlatform.getId());
+					final Vehicle vehicle = vehicleDetails.left();
+					if (vehicleDetails.rightBoolean() && vehicle != null) {
+						sidingId = siding.getId();
+						currentSiding = siding;
+						vehicleId = vehicle.getId();
+						currentVehicle = vehicle;
+						vehicleCarNumber = -1;
+						return;
+					}
 				}
 			}
 

@@ -183,15 +183,17 @@ public final class OBAResponse extends ResponseBase<Object> {
 		return null;
 	}
 
+	/** Per-side maximum query window: 6 hours before + 6 hours after. */
+	private static final double MAX_WINDOW_MINUTES = 6 * 60;
+
 	/**
-	 * Convert a client-supplied minutes window to milliseconds, clamped to [0, 24 h]. The previous
-	 * {@code (int)} cast of a huge value overflowed when multiplied by 60 000, and an enormous
-	 * window made the arrival iteration run for millions of timetable periods on the simulator
-	 * thread.
+	 * Convert a client-supplied minutes window to milliseconds, clamped to [0, 6 h] per side.
+	 * The previous 24 h per side allowed a single unauthenticated request to walk 48 hours of
+	 * timetable on the simulator thread and build multi-megabyte responses.
 	 */
 	private int getMinutesParameterMillis(String name, double defaultMinutes) {
 		final double minutes = Math.max(0, getParameter(name, defaultMinutes));
-		return (int) (Math.min(minutes, 24 * 60) * 60_000);
+		return (int) (Math.min(minutes, MAX_WINDOW_MINUTES) * 60_000);
 	}
 
 	private double getParameter(String name, double defaultValue) {

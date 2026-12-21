@@ -71,7 +71,9 @@ public final class MessagePackWriter extends WriterBase {
 			messagePacker.packMapHeader(instructions.size());
 			serializePart();
 		} catch (Exception e) {
-			log.error("Failed to serialize MessagePack output", e);
+			// Propagate so FileLoader deletes the temporary file instead of atomically
+			// committing a truncated document that would then look up-to-date by hash.
+			throw new IllegalStateException("Failed to serialize MessagePack output", e);
 		}
 	}
 

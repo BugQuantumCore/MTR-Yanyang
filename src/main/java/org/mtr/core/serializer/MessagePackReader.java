@@ -50,7 +50,9 @@ public final class MessagePackReader extends ReaderBase {
 		} catch (MessageTypeException e) {
 			throw e;
 		} catch (Exception e) {
-			log.error("Failed to read MessagePack input", e);
+			// Truncated or unreadable payloads must never come back as a partially filled
+			// reader: the caller would accept the partial entity and persist it again.
+			throw new IllegalStateException("Failed to read MessagePack input", e);
 		}
 	}
 

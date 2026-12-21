@@ -213,13 +213,16 @@ public enum Angle {
 	}
 
 	private static float normalizeAngle(float angleDegrees) {
-		int additional = 0;
-		while (angleDegrees + additional < -DEGREES_IN_CIRCLE / 2F) {
-			additional += DEGREES_IN_CIRCLE;
+		if (!Float.isFinite(angleDegrees)) {
+			// Non-finite inputs never converge in an additive loop; treat them as due north.
+			return 0;
 		}
-		while (angleDegrees + additional >= DEGREES_IN_CIRCLE / 2F) {
-			additional -= DEGREES_IN_CIRCLE;
+		float wrapped = angleDegrees % DEGREES_IN_CIRCLE;
+		if (wrapped >= DEGREES_IN_CIRCLE / 2F) {
+			wrapped -= DEGREES_IN_CIRCLE;
+		} else if (wrapped < -DEGREES_IN_CIRCLE / 2F) {
+			wrapped += DEGREES_IN_CIRCLE;
 		}
-		return angleDegrees + additional;
+		return wrapped;
 	}
 }

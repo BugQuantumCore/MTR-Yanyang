@@ -59,6 +59,13 @@ public final class Depot extends DepotSchema implements Utilities {
 	 * picked so the smallest non-zero frequency (1 train per 4h) maps to {@code intervalMillis = MILLIS_PER_HOUR}.
 	 */
 	private static final long FREQUENCY_BASE_MILLIS = 4L * MILLIS_PER_HOUR;
+	/**
+	 * Upper bound on a hourly frequency value. Without it a corrupt or hostile value (or any
+	 * value above FREQUENCY_BASE_MILLIS, which makes the departure interval zero) turned the
+	 * departure-generation loop into an infinite allocation loop. 3600 keeps the minimum
+	 * interval at four seconds.
+	 */
+	private static final long MAX_FREQUENCY = 3600;
 	private static final String KEY_PATH = "path";
 
 	/**
@@ -144,7 +151,7 @@ public final class Depot extends DepotSchema implements Utilities {
 			while (frequencies.size() < HOURS_PER_DAY) {
 				frequencies.add(0);
 			}
-			frequencies.set(hour, Math.max(0, frequency));
+			frequencies.set(hour, Math.min(Math.max(0, frequency), MAX_FREQUENCY));
 		}
 	}
 
@@ -210,7 +217,7 @@ public final class Depot extends DepotSchema implements Utilities {
 	}
 
 	public long getFrequency(int hour) {
-		return hour >= 0 && hour < Math.min(HOURS_PER_DAY, frequencies.size()) ? frequencies.getLong(hour) : 0;
+		return hour >= 0 && hour < Math.min(HOURS_PER_DAY, frequencies.size()) ? Math.min(Math.max(0, frequencies.getLong(hour)), MAX_FREQUENCY) : 0;
 	}
 
 	public LongArrayList getRealTimeDepartures() {
@@ -374,11 +381,13 @@ public final class Depot extends DepotSchema implements Utilities {
 						continue;
 					}
 
-					final long intervalMillis = FREQUENCY_BASE_MILLIS / frequency;
+					final long intervalMillis = Math.max(1, FREQUENCY_BASE_MILLIS / Math.min(frequency, MAX_FREQUENCY));
 					final long hourMinMillis = MILLIS_PER_HOUR * i;
 					final long hourMaxMillis = MILLIS_PER_HOUR * (i + 1);
+					int departuresThisHour = 0;
+					final int maxDeparturesThisHour = (int) (MILLIS_PER_HOUR / intervalMillis) + 2;
 
-					while (true) {
+					while (departuresThisHour++ < maxDeparturesThisHour) {
 						final long newDeparture = Math.max(hourMinMillis, lastDeparture + intervalMillis);
 						if (newDeparture < hourMaxMillis) {
 							departures.add(simulator.getSimulationMillisAtGameDayOffset(newDeparture));

@@ -21,7 +21,7 @@ public abstract class WebServlet extends HttpServlet {
 	@Override
 	protected final void doGet(HttpServletRequest httpServletRequest, HttpServletResponse httpServletResponse) {
 		final AsyncContext asyncContext = httpServletRequest.startAsync();
-		asyncContext.setTimeout(0);
+		asyncContext.setTimeout(ServletBase.ASYNC_TIMEOUT_MILLIS);
 
 		final String requestUri = httpServletRequest.getRequestURI();
 		if (requestUri.startsWith(expectedPath)) {

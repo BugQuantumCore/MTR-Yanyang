@@ -221,9 +221,13 @@ public class FileLoader<T extends SerializedDataBaseWithId> {
 				return getData.apply(new MessagePackReader(messageUnpacker));
 			} catch (Exception e) {
 				log.error("Failed to process file {}", idFile, e);
-				if (e instanceof MessageTypeException) {
+				if (e instanceof MessageFormatException || e instanceof IllegalStateException) {
 					log.info("Deleting file with parsing error [{}]", idFile);
-					Files.deleteIfExists(idFile);
+					try {
+						Files.deleteIfExists(idFile);
+					} catch (Exception deleteException) {
+						log.error("Failed to delete corrupt file {}", idFile, deleteException);
+					}
 				}
 			}
 		} catch (Exception e) {

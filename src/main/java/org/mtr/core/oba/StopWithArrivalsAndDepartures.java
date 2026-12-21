@@ -10,8 +10,12 @@ public final class StopWithArrivalsAndDepartures extends StopWithArrivalsAndDepa
 		super(stopId);
 	}
 
+	private static final int MAX_ARRIVALS = 1000;
+
 	public void add(ArrivalAndDeparture arrivalAndDeparture) {
-		arrivalsAndDepartures.add(arrivalAndDeparture);
+		if (arrivalsAndDepartures.size() < MAX_ARRIVALS) {
+			arrivalsAndDepartures.add(arrivalAndDeparture);
+		}
 	}
 
 	public void add(String platformId) {

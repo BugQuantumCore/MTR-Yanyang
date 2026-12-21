@@ -322,6 +322,12 @@ public class VehicleExtraData extends VehicleExtraDataSchema {
 	}
 
 	protected void setRoutePlatformInfo(@Nullable Depot depot, int currentIndex) {
+		if (depot != null && (currentIndex < 0 || currentIndex >= immutablePath.size())) {
+			// Defensive: a vehicle whose path index fell out of range (corrupted progress /
+			// path regenerated shorter) must not throw ArrayIndexOutOfBounds and take the
+			// whole simulation tick down.
+			depot = null;
+		}
 		if (depot == null) {
 			previousRouteId = 0;
 			previousPlatformId = 0;

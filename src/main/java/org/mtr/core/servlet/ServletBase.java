@@ -48,14 +48,34 @@ public abstract class ServletBase extends HttpServlet {
 		doPost(httpServletRequest, httpServletResponse);
 	}
 
+	/**
+	 * Cap concurrent request-body parses: a 4 MB JSON body expands to roughly 150-180 MB of
+	 * Gson tree, so a burst of concurrent posts could exhaust the host JVM heap.
+	 */
+	private static final java.util.concurrent.Semaphore PARSE_PERMITS = new java.util.concurrent.Semaphore(4);
+	/** Hard deadline for async HTTP requests (milliseconds). */
+	static final long ASYNC_TIMEOUT_MILLIS = 30_000L;
+
 	@Override
 	protected void doPost(HttpServletRequest httpServletRequest, HttpServletResponse httpServletResponse) {
 		AsyncContext asyncContext = null;
 		try {
 			asyncContext = httpServletRequest.startAsync();
-			asyncContext.setTimeout(0);
-			final JsonElement jsonElement = JsonParser.parseString(readBoundedBody(httpServletRequest));
-			final JsonReader jsonReader = new JsonReader(jsonElement.isJsonNull() ? new JsonObject() : jsonElement);
+			asyncContext.setTimeout(ASYNC_TIMEOUT_MILLIS);
+			final JsonElement jsonElement;
+			final JsonReader jsonReader;
+			PARSE_PERMITS.acquire();
+			try {
+				jsonElement = JsonParser.parseString(readBoundedBody(httpServletRequest));
+				try {
+					jsonReader = new JsonReader(jsonElement.isJsonNull() ? new JsonObject() : jsonElement);
+				} catch (IllegalStateException e) {
+					// Top-level JSON value is not an object: answer 400 instead of 500.
+					throw new JsonParseException("Request body must be a JSON object", e);
+				}
+			} finally {
+				PARSE_PERMITS.release();
+			}
 
 			if (tryGetParameter(httpServletRequest, "dimensions").equals("all")) {
 				simulators.forEach(simulator -> run(httpServletRequest, null, null, jsonReader, simulator));
@@ -125,6 +145,12 @@ public abstract class ServletBase extends HttpServlet {
 			}
 		});
 
+		if (simulator.isRunQueueFull()) {
+			if (httpServletResponse != null && asyncContext != null) {
+				buildResponseObject(httpServletResponse, asyncContext, null, HttpResponseStatus.SERVICE_UNAVAILABLE, "Simulator busy");
+			}
+			return;
+		}
 		simulator.run(() -> {
 			final boolean[] sent = {false};
 			try {
@@ -150,7 +176,7 @@ public abstract class ServletBase extends HttpServlet {
 	 * Maximum accepted request body, in characters. The dashboard and the APIs post small JSON
 	 * documents; an unbounded reader let any client exhaust the simulator's memory.
 	 */
-	private static final int MAX_BODY_CHARS = 4 * 1024 * 1024;
+	private static final int MAX_BODY_CHARS = 1 * 1024 * 1024;
 
 	private static String readBoundedBody(HttpServletRequest httpServletRequest) throws IOException {
 		final char[] buffer = new char[8192];
@@ -206,6 +232,10 @@ public abstract class ServletBase extends HttpServlet {
 						}
 					} catch (Exception e) {
 						log.error("Failed to write servlet response", e);
+						try {
+							asyncContext.complete();
+						} catch (Exception ignored) {
+						}
 					}
 				}
 
@@ -217,6 +247,10 @@ public abstract class ServletBase extends HttpServlet {
 			});
 		} catch (Exception e) {
 			log.error("Failed to send servlet response", e);
+			try {
+				asyncContext.complete();
+			} catch (Exception ignored) {
+			}
 		}
 	}
 

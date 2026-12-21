@@ -36,8 +36,21 @@ public final class DirectionsFinder {
 		connectionScanAlgorithmProcessor.tick();
 	}
 
-	public void addRequest(DirectionsRequest directionsRequest) {
+	/**
+	 * Upper bound on queued direction requests. The directions HTTP endpoint has no
+	 * authentication; an unbounded queue let a script grow memory and kept the simulator
+	 * thread busy for seconds per tick. Passenger requests are additionally rate-limited by
+	 * the simulator's per-tick budget.
+	 */
+	private static final int MAX_PENDING_REQUESTS = 128;
+
+	/** @return {@code false} when the queue is full and the request was rejected */
+	public boolean addRequest(DirectionsRequest directionsRequest) {
+		if (connectionScanAlgorithmProcessor.directionsRequests.size() >= MAX_PENDING_REQUESTS) {
+			return false;
+		}
 		connectionScanAlgorithmProcessor.directionsRequests.add(directionsRequest);
+		return true;
 	}
 
 	/**

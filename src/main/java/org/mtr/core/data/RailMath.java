@@ -417,6 +417,11 @@ public class RailMath {
 	public double getMaxVerticalRadius() {
 		final double length = getLength();
 		final double height = yEnd - yStart;
+		if (Math.abs(height) < 1E-9) {
+			// Flat or zero-length rail: the vertical curve radius is unbounded. Dividing by
+			// zero produced NaN/Infinity that then propagated into positions and speeds.
+			return Double.MAX_VALUE;
+		}
 		return Math.floor((length * length + height * height) * 100 / Math.abs(4 * height)) / 100;
 	}
 

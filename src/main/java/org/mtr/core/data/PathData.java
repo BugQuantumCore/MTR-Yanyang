@@ -51,7 +51,14 @@ public class PathData extends PathDataSchema implements ConditionalList {
 	}
 
 	public final Rail getRail() {
-		return rail == null ? defaultRail() : rail;
+		if (rail == null) {
+			// Cache the synthesized fallback too: railBlockedDistance calls this every tick
+			// while the rail under a vehicle is missing, and allocating a Rail/RailMath per
+			// call produced heavy GC churn in exactly the degraded state.
+			rail = defaultRail();
+			getRailCacheCooldown = System.currentTimeMillis() + 1000 + RANDOM.nextInt(1000);
+		}
+		return rail;
 	}
 
 	public final long getSavedRailBaseId() {

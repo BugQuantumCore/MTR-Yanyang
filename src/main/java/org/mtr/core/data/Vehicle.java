@@ -112,7 +112,16 @@ public class Vehicle extends VehicleSchema implements Utilities {
 	}
 
 	public void initVehiclePositions(Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>> vehiclePositions) {
-		writeVehiclePositions(Utilities.getIndexFromConditionalList(vehicleExtraData.immutablePath, railProgress), vehiclePositions);
+		// A corrupted vehicle file can have an empty path, a non-finite progress or a progress
+		// before the first path segment (index -1). Such a vehicle cannot be placed; skipping
+		// it here keeps one bad save from aborting server startup.
+		if (!Double.isFinite(railProgress) || vehicleExtraData.immutablePath.isEmpty()) {
+			return;
+		}
+		final int index = Utilities.getIndexFromConditionalList(vehicleExtraData.immutablePath, railProgress);
+		if (index >= 0 && index < vehicleExtraData.immutablePath.size()) {
+			writeVehiclePositions(index, vehiclePositions);
+		}
 	}
 
 	public void simulate(long millisElapsed, @Nullable ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>> vehiclePositions, @Nullable Long2ObjectOpenHashMap<LongObjectImmutablePair<Vehicle>> vehicleTimesAlongRoute) {
@@ -179,8 +188,10 @@ public class Vehicle extends VehicleSchema implements Utilities {
 				// Remove entities that have dismounted
 				vehicleExtraData.removeRidingEntitiesIf(vehicleRidingEntity -> !simulator.isRiding(vehicleRidingEntity.uuid, id));
 
-				// Check jam status
-				if (simulator.getCurrentMillis() - lastMovementMillis >= JAM_THRESHOLD) {
+				// Check jam status — only for vehicles actually on a route. A vehicle parked in
+				// its depot has no route stop index (-1) and setRoutePlatformInfo would map that
+				// to the depot's last route, wrongly marking a real passenger route as jammed.
+				if (getIsOnRoute() && simulator.getCurrentMillis() - lastMovementMillis >= JAM_THRESHOLD) {
 					simulator.markRouteJammed(vehicleExtraData.getPreviousRouteId());
 					simulator.markRouteJammed(vehicleExtraData.getThisRouteId());
 					simulator.markRouteJammed(vehicleExtraData.getNextRouteId());

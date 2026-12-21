@@ -33,8 +33,12 @@ public final class References extends ReferencesSchema {
 		platformIdsUsed.add(platformId);
 	}
 
+	private static final int MAX_TRIP_REFERENCES = 2000;
+
 	void addTrip(Trip trip) {
-		trips.add(trip);
+		if (trips.size() < MAX_TRIP_REFERENCES) {
+			trips.add(trip);
+		}
 	}
 
 	void build(Simulator simulator) {

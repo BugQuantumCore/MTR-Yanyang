@@ -135,9 +135,28 @@ public final class SidingPathFinder<T extends AreaBase<T, U>, U extends SavedRai
 		}
 	}
 
+	/**
+	 * Per-thread path-generation deadline shared by every siding in one simulator tick.
+	 * Each siding used to get its own 5 ms per direction, so a depot with 100 sidings
+	 * could burn a full second in a single tick.
+	 */
+	private static final ThreadLocal<Long> TICK_PATH_DEADLINE_NANOS = new ThreadLocal<>();
+
+	/** Arm the shared per-tick path-generation budget (in milliseconds). */
+	public static void beginSharedPathBudget(long millis) {
+		TICK_PATH_DEADLINE_NANOS.set(System.nanoTime() + millis * 1_000_000L);
+	}
+
+	/** Clear the shared budget at the end of the simulator tick. */
+	public static void endSharedPathBudget() {
+		TICK_PATH_DEADLINE_NANOS.remove();
+	}
+
 	public static <T extends AreaBase<T, U>, U extends SavedRailBase<U, T>, V extends AreaBase<V, W>, W extends SavedRailBase<W, V>> void findPathTick(ObjectArrayList<PathData> path, ObjectArrayList<SidingPathFinder<T, U, V, W>> sidingPathFinders, long cruisingAltitude, Runnable callbackSuccess, BiConsumer<U, W> callbackFail) {
 		if (!sidingPathFinders.isEmpty()) {
-			Utilities.loopUntilTimeout(() -> {
+			final Long sharedDeadline = TICK_PATH_DEADLINE_NANOS.get();
+			final long deadlineNanos = sharedDeadline != null ? sharedDeadline : System.nanoTime() + 5_000_000L;
+			Utilities.loopUntilDeadline(() -> {
 				final SidingPathFinder<T, U, V, W> sidingPathFinder = sidingPathFinders.getFirst();
 				final ObjectArrayList<PathData> tempPath = sidingPathFinder.tick(cruisingAltitude);
 
@@ -161,7 +180,7 @@ public final class SidingPathFinder<T extends AreaBase<T, U>, U extends SavedRai
 				}
 
 				return null;
-			}, 5);
+			}, deadlineNanos);
 		}
 	}
 

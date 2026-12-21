@@ -292,7 +292,13 @@ public final class Siding extends SidingSchema implements Utilities {
 	}
 
 	public void initVehiclePositions(Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>> vehiclePositions) {
-		vehicleIdMap.values().forEach(vehicle -> vehicle.initVehiclePositions(vehiclePositions));
+		vehicleIdMap.values().forEach(vehicle -> {
+			try {
+				vehicle.initVehiclePositions(vehiclePositions);
+			} catch (Exception e) {
+				log.error("Failed to initialise vehicle {} on siding {}; leaving it out of the initial position map", vehicle.getId(), getHexId(), e);
+			}
+		});
 	}
 
 	/**
@@ -454,10 +460,14 @@ public final class Siding extends SidingSchema implements Utilities {
 
 	private void logVehicleFailure(Vehicle vehicle, Throwable t) {
 		final String key = getHexId() + ":" + vehicle.getId();
-		if (LOGGED_VEHICLE_FAILURES.size() >= LOGGED_VEHICLE_FAILURES_LIMIT && !LOGGED_VEHICLE_FAILURES.contains(key)) {
-			LOGGED_VEHICLE_FAILURES.clear();
+		final boolean logFirstFailure;
+		synchronized (LOGGED_VEHICLE_FAILURES) {
+			if (LOGGED_VEHICLE_FAILURES.size() >= LOGGED_VEHICLE_FAILURES_LIMIT && !LOGGED_VEHICLE_FAILURES.contains(key)) {
+				LOGGED_VEHICLE_FAILURES.clear();
+			}
+			logFirstFailure = LOGGED_VEHICLE_FAILURES.add(key);
 		}
-		if (LOGGED_VEHICLE_FAILURES.add(key)) {
+		if (logFirstFailure) {
 			log.error("Vehicle {} on siding {} {} failed to simulate; further failures of this vehicle are silenced", vehicle.getId(), getDepotName(), name, t);
 		}
 	}
