@@ -1,6 +1,7 @@
 package org.mtr.packet;
 
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import org.mtr.MTR;
 import org.mtr.client.DynamicTextureCache;
 import org.mtr.client.MinecraftClientData;
@@ -33,7 +34,7 @@ public final class PacketUpdateData extends PacketRequestResponseBase {
         }
 
         @Override
-        protected boolean isValidServerRequest(JsonObject requestJson, @Nullable net.minecraft.server.level.ServerPlayer serverPlayerEntity) {
+        protected boolean isValidServerRequest(JsonObject requestJson, @Nullable ServerPlayer serverPlayerEntity) {
                 // A null sender is the mod's own server-side forwarder (depot status, direct
                 // rail/signal updates); real client requests need edit permission.
                 return serverPlayerEntity == null || MTR.canEdit(serverPlayerEntity);

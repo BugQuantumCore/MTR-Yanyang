@@ -1,6 +1,10 @@
 package org.mtr.packet;
 
+import net.minecraft.server.level.ServerPlayer;
+import org.jspecify.annotations.Nullable;
+import org.mtr.MTR;
 import org.mtr.core.operation.BlockRails;
+import org.mtr.libraries.com.google.gson.JsonObject;
 import org.mtr.core.serializer.JsonReader;
 import org.mtr.core.serializer.SerializedDataBase;
 import org.mtr.core.servlet.OperationProcessor;
@@ -21,8 +25,8 @@ public final class PacketBlockRails extends PacketRequestResponseBase {
 	}
 
 	@Override
-	protected boolean isValidServerRequest(org.mtr.libraries.com.google.gson.JsonObject requestJson, @org.jspecify.annotations.Nullable net.minecraft.server.level.ServerPlayer serverPlayerEntity) {
-		return serverPlayerEntity == null || org.mtr.MTR.canEdit(serverPlayerEntity);
+	protected boolean isValidServerRequest(JsonObject requestJson, @Nullable ServerPlayer serverPlayerEntity) {
+		return serverPlayerEntity == null || MTR.canEdit(serverPlayerEntity);
 	}
 
 	@Override

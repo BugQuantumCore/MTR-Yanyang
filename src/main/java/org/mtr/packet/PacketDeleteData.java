@@ -1,6 +1,7 @@
 package org.mtr.packet;
 
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
 import org.mtr.block.BlockNode;
@@ -42,7 +43,7 @@ public final class PacketDeleteData extends PacketRequestResponseBase {
 	}
 
 	@Override
-	protected boolean isValidServerRequest(JsonObject requestJson, @Nullable net.minecraft.server.level.ServerPlayer serverPlayerEntity) {
+	protected boolean isValidServerRequest(JsonObject requestJson, @Nullable ServerPlayer serverPlayerEntity) {
 		return serverPlayerEntity == null || MTR.canEdit(serverPlayerEntity);
 	}
 
