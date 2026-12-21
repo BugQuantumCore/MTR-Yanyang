@@ -43,6 +43,14 @@ export class AppComponent {
 		return this.dataService.getStatus();
 	}
 
+	errorMessage() {
+		return this.dataService.getErrorMessage();
+	}
+
+	clearError() {
+		this.dataService.clearError();
+	}
+
 	retry() {
 		document.location.reload();
 	}

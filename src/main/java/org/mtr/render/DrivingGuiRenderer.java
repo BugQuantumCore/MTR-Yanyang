@@ -3,6 +3,8 @@ package org.mtr.render;
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.RenderType;
@@ -51,7 +53,9 @@ public final class DrivingGuiRenderer {
 
 	public static void render(GuiGraphics context) {
 		final Minecraft minecraftClient = Minecraft.getInstance();
-		if (vehicle != null && (minecraftClient.screen == null || minecraftClient.screen.getTitle().getString().contains("chat_screen.title")) && VehicleRidingMovement.getValidHoldingKey(vehicle.vehicleExtraData.getDepotId()) != null) {
+		final Screen currentScreen = minecraftClient.screen;
+		final Component screenTitle = currentScreen == null ? null : currentScreen.getTitle();
+		if (vehicle != null && (currentScreen == null || screenTitle != null && screenTitle.getString().contains("chat_screen.title")) && VehicleRidingMovement.getValidHoldingKey(vehicle.vehicleExtraData.getDepotId()) != null) {
 			final VehicleExtraData vehicleExtraData = vehicle.vehicleExtraData;
 			final Window window = minecraftClient.getWindow();
 			final int speedometerX = window.getGuiScaledWidth() - TOOL_SIZE - EDGE_PADDING;

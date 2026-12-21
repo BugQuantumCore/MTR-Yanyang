@@ -243,6 +243,31 @@ public class MainRenderer {
          * @param vertexConsumerProvider the buffer source for this frame
          * @param offset                 the camera-relative offset for the world frame
          */
+        /**
+         * Drops every queued draw scheduled for a world that is being left (disconnect,
+         * dimension change). The queues hold lambdas that capture block entities and the
+         * previous level, so leaving them populated kept the old world reachable and could
+         * draw one frame of it after reconnecting.
+         */
+        public static void clearRenderQueues() {
+                MODEL_RENDERS.clear();
+                MODEL_RENDERS_TRANSLUCENT.clear();
+                for (int i = 0; i < TOTAL_RENDER_STAGES; i++) {
+                        final ObjectArrayList<Object2ObjectLinkedOpenHashMap<ResourceLocation, ObjectArrayList<ScheduledRender>>> rendersList = RENDERS.get(i);
+                        final ObjectArrayList<Object2ObjectLinkedOpenHashMap<ResourceLocation, ObjectArrayList<ScheduledRender>>> currentRendersList = CURRENT_RENDERS.get(i);
+                        for (int j = 0; j < QUEUED_RENDER_LAYERS.length; j++) {
+                                final Object2ObjectLinkedOpenHashMap<ResourceLocation, ObjectArrayList<ScheduledRender>> pendingMap = rendersList.get(j);
+                                pendingMap.forEach((identifier, renderList) -> recycleRenderList(renderList));
+                                pendingMap.clear();
+                                final Object2ObjectLinkedOpenHashMap<ResourceLocation, ObjectArrayList<ScheduledRender>> currentMap = currentRendersList.get(j);
+                                currentMap.forEach((identifier, renderList) -> recycleRenderList(renderList));
+                                currentMap.clear();
+                        }
+                }
+                TEXT_RENDERS.clear();
+                CURRENT_TEXT_RENDERS.clear();
+        }
+
         public static void render(PoseStack matrixStack, MultiBufferSource vertexConsumerProvider, Vec3 offset) {
                 final Minecraft minecraftClient = Minecraft.getInstance();
                 final ClientLevel clientWorld = minecraftClient.level;

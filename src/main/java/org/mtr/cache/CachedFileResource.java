@@ -37,7 +37,7 @@ public abstract class CachedFileResource implements AutoCloseable {
 			try {
 				data = Files.readAllBytes(path);
 				dataUpdated(data);
-				regenerateTimeout = currentTime + lifespan + getRandomTimeoutOffset();
+				regenerateTimeout = currentTime + getRegenerateDelayMillis();
 			} catch (Exception e) {
 				MTR.LOGGER.error("", e);
 			}
@@ -50,10 +50,29 @@ public abstract class CachedFileResource implements AutoCloseable {
 	public final void get() {
 		final long currentTime = System.currentTimeMillis();
 		fetchTimeout = currentTime + lifespan + getRandomTimeoutOffset();
-		if (currentTime > regenerateTimeout && currentTime > nextGenerationTime) {
+		// A multi-step generator (map tiles advance a few columns per call so the render
+		// thread never runs 66k world queries in one frame) is allowed to continue
+		// immediately; ordinary bulk generators keep the 100 ms global spacing.
+		if (currentTime > regenerateTimeout && (currentTime > nextGenerationTime || isGenerationPending())) {
 			generateAndWrite(data);
-			nextGenerationTime = currentTime + 100;
+			if (!isGenerationPending()) {
+				nextGenerationTime = currentTime + 100;
+			}
 		}
+	}
+
+	/**
+	 * Whether {@link #generate(byte[])} is in the middle of an incremental generation and
+	 * should be called again on the next {@link #get()} without waiting for the lifespan.
+	 * The default implementation is one-shot.
+	 */
+	protected boolean isGenerationPending() {
+		return false;
+	}
+
+	/** Delay before this resource regenerates again after a generation attempt. */
+	protected long getRegenerateDelayMillis() {
+		return lifespan + getRandomTimeoutOffset();
 	}
 
 	/**
@@ -100,7 +119,7 @@ public abstract class CachedFileResource implements AutoCloseable {
 			}
 		}
 
-		regenerateTimeout = System.currentTimeMillis() + lifespan + getRandomTimeoutOffset();
+		regenerateTimeout = System.currentTimeMillis() + getRegenerateDelayMillis();
 	}
 
 	/**

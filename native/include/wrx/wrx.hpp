@@ -4,10 +4,9 @@
 //
 // Design (see docs/NATIVE_VULKAN.md for the full rationale):
 //
-//   * The single native library is loaded with System.load for constructor-time
-//     boot (POSIX) / DllMain boot (Windows). Every payload byte travels through
-//     memory-mapped files; two zero-payload JNI calls support synchronous frame
-//     recording and shutdown on JDK 21, with optional FFM calls on JDK 22+.
+//   * The native library is loaded once and driven exclusively through Panama
+//     FFM downcalls (JDK 22+). Every payload byte travels through memory-mapped
+//     files; there are no JNI entry points. Older JVMs keep the Java renderer.
 //
 //   * The transport that maps those files and drains the queues is the Rust
 //     core (native/rust/wrxr, protocol.rs mirrors this header byte for byte);

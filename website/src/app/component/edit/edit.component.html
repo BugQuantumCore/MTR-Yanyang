@@ -70,5 +70,5 @@
 </ng-template>
 
 <ng-template #modelHeaderTemplate let-model>
-	<mat-panel-title>{{ [model.modelResource | formatFileName, model.modelPropertiesResource | formatFileName, model.textureResource | formatFileName] | formatStringList:" + " }}</mat-panel-title>
+	<mat-panel-title>{{ [model.modelResource | formatFileName, (model.minecraftModelPropertiesResource || model.modelPropertiesResource) | formatFileName, model.textureResource | formatFileName] | formatStringList:" + " }}</mat-panel-title>
 </ng-template>

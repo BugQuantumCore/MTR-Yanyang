@@ -8,6 +8,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import org.jspecify.annotations.Nullable;
 import org.mtr.block.BlockStationNameBase;
+import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.mtr.block.BlockStationNameEntrance;
 import org.mtr.block.IBlock;
 import org.mtr.client.DynamicTextureCache;
@@ -18,6 +19,15 @@ import org.mtr.generated.lang.TranslationProvider;
 public class RenderStationNameTiled<T extends BlockStationNameBase.BlockEntityBase> extends RenderStationNameBase<T> {
 
 	private final boolean showLogo;
+	private static final Long2ObjectOpenHashMap<CachedLengths> LENGTH_CACHE = new Long2ObjectOpenHashMap<>();
+	private static final long LENGTH_CACHE_MILLIS = 1000;
+
+	private record CachedLengths(int left, int right, long expiresAt) {
+	}
+
+	public static void clearCache() {
+		LENGTH_CACHE.clear();
+	}
 
 	public RenderStationNameTiled(boolean showLogo) {
 		this.showLogo = showLogo;
@@ -25,8 +35,9 @@ public class RenderStationNameTiled<T extends BlockStationNameBase.BlockEntityBa
 
 	@Override
 	protected void drawStationName(Level world, BlockPos pos, BlockState state, Direction facing, StoredMatrixTransformations storedMatrixTransformations, String stationName, int stationColor, int color, int light) {
-		final int lengthLeft = getLength(world, pos, false);
-		final int lengthRight = getLength(world, pos, true);
+		final int[] lengths = getLengths(world, pos);
+		final int lengthLeft = lengths[0];
+		final int lengthRight = lengths[1];
 
 		final int totalLength = lengthLeft + lengthRight - 1;
 		if (showLogo) {
@@ -46,10 +57,26 @@ public class RenderStationNameTiled<T extends BlockStationNameBase.BlockEntityBa
 		}
 	}
 
-	private int getLength(@Nullable Level world, BlockPos pos, boolean lookRight) {
+	private int[] getLengths(@Nullable Level world, BlockPos pos) {
 		if (world == null) {
-			return 1;
+			return new int[]{1, 1};
 		}
+		final long key = pos.asLong();
+		final long now = System.currentTimeMillis();
+		final CachedLengths cached = LENGTH_CACHE.get(key);
+		if (cached != null && now < cached.expiresAt()) {
+			return new int[]{cached.left(), cached.right()};
+		}
+		final int left = getLength(world, pos, false);
+		final int right = getLength(world, pos, true);
+		if (LENGTH_CACHE.size() > 512) {
+			LENGTH_CACHE.clear();
+		}
+		LENGTH_CACHE.put(key, new CachedLengths(left, right, now + LENGTH_CACHE_MILLIS));
+		return new int[]{left, right};
+	}
+
+	private int getLength(Level world, BlockPos pos, boolean lookRight) {
 		final Direction facing = IBlock.getStatePropertySafe(world, pos, BlockStateProperties.HORIZONTAL_FACING);
 		final Block thisBlock = world.getBlockState(pos).getBlock();
 

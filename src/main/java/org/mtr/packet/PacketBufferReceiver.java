@@ -11,9 +11,12 @@ import java.util.function.Consumer;
 /** Reassembles bounded packet chunks; the completion callback consumes them synchronously. */
 public final class PacketBufferReceiver {
 
-	static final int MAX_CHUNKS = 2048;
-	private static final int MAX_PENDING_PACKETS = 128;
-	private static final long MAX_BUFFERED_BYTES = 64L * 1024 * 1024;
+	/** 8192 * ~32 KiB = ~256 MiB maximum logical message. */
+	static final int MAX_CHUNKS = 8192;
+	private static final int MAX_PENDING_PACKETS = 256;
+	private static final int MAX_PENDING_PER_SCOPE = 32;
+	private static final long MAX_BUFFERED_BYTES = 768L * 1024 * 1024;
+	private static final long MAX_BUFFERED_PER_SCOPE = 256L * 1024 * 1024;
 	private static final long ASSEMBLY_TIMEOUT_NANOS = 60_000_000_000L;
 	private static final Object DEFAULT_SCOPE = new Object();
 	private static final Map<PacketKey, PacketBufferReceiver> RECEIVED_PACKETS = new LinkedHashMap<>();
@@ -131,19 +134,29 @@ public final class PacketBufferReceiver {
 				}
 				synchronized (RECEIVED_PACKETS) {
 					final long now = System.nanoTime();
-					final Iterator<PacketBufferReceiver> iterator = RECEIVED_PACKETS.values().iterator();
+					int scopePending = 0;
+					long scopeBufferedBytes = 0;
+					final Iterator<Map.Entry<PacketKey, PacketBufferReceiver>> iterator = RECEIVED_PACKETS.entrySet().iterator();
 					while (iterator.hasNext()) {
-						final PacketBufferReceiver pending = iterator.next();
+						final Map.Entry<PacketKey, PacketBufferReceiver> entry = iterator.next();
+						final PacketBufferReceiver pending = entry.getValue();
 						if (now - pending.createdAt >= ASSEMBLY_TIMEOUT_NANOS) {
 							iterator.remove();
 							bufferedBytes -= pending.byteCount;
 							pending.release();
+						} else if (java.util.Objects.equals(entry.getKey().scope(), scope)) {
+							scopePending++;
+							scopeBufferedBytes += pending.byteCount;
 						}
 					}
 					final PacketKey key = new PacketKey(scope, id);
 					PacketBufferReceiver pending = RECEIVED_PACKETS.get(key);
+					if (scopeBufferedBytes + bytes.length > MAX_BUFFERED_PER_SCOPE) {
+						return;
+					}
 					if (pending == null) {
-						if (RECEIVED_PACKETS.size() >= MAX_PENDING_PACKETS || bufferedBytes + bytes.length > MAX_BUFFERED_BYTES) {
+						if (RECEIVED_PACKETS.size() >= MAX_PENDING_PACKETS || scopePending >= MAX_PENDING_PER_SCOPE
+								|| bufferedBytes + bytes.length > MAX_BUFFERED_BYTES) {
 							return;
 						}
 						pending = new PacketBufferReceiver(count, onComplete);

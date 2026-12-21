@@ -107,6 +107,18 @@ public class RenderLifts implements IGui {
 
                         // Calculating vehicle transformations in advance
                         final PositionAndRotation absolutePositionAndRotation = getLiftPositionAndRotation(clientWorld, lift);
+                        // Distance cull against the real view distance before the occlusion query and the
+                        // costly door scan / text layout / model scheduling below. The occlusion instance
+                        // is capped at 32 chunks, so a smaller render distance previously let lifts
+                        // hundreds of blocks away through every frame.
+                        final double liftExtent = Math.max(lift.getHeight(), Math.max(lift.getWidth(), lift.getDepth()));
+                        final double liftX = absolutePositionAndRotation.position.x();
+                        final double liftY = absolutePositionAndRotation.position.y();
+                        final double liftZ = absolutePositionAndRotation.position.z();
+                        if (org.mtr.tool.CullingHelper.getDistanceFromCameraToBox(liftX - liftExtent, liftY - liftExtent, liftZ - liftExtent, liftX + liftExtent, liftY + liftExtent, liftZ + liftExtent) == Integer.MAX_VALUE) {
+                                liftWrapper.shouldRender = false;
+                                return;
+                        }
                         cullingTasks.add(occlusionCullingInstance -> {
                                 final double longestDimension = Math.max(lift.getHeight(), Math.max(lift.getWidth(), lift.getDepth()));
                                 final boolean shouldRender = occlusionCullingInstance.isAABBVisible(new com.logisticscraft.occlusionculling.util.Vec3d(

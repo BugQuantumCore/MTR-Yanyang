@@ -29,15 +29,19 @@ public final class CullingHelper {
 		if (orthogonalDistanceFromCamera <= 32) {
 			inFrontOfCamera = true;
 		} else {
-			final double angleFromCamera = Math.atan2(z - cameraPosition.z, x - cameraPosition.x);
-			double cameraAngleDifference = angleFromCamera - Math.toRadians(camera.getYRot()) - Math.PI / 2;
-			while (cameraAngleDifference < -Math.PI) {
-				cameraAngleDifference += Math.PI * 2;
-			}
-			while (cameraAngleDifference > Math.PI) {
-				cameraAngleDifference -= Math.PI * 2;
-			}
-			inFrontOfCamera = Math.abs(cameraAngleDifference) < Math.PI / 2;
+			// Use the full 3D view direction instead of the yaw-only horizontal angle:
+			// when looking steeply down/up (pitch near +/-90) a vehicle or passenger
+			// directly below the camera has an arbitrary horizontal bearing and the old
+			// check culled it as "behind the camera".
+			final double yaw = Math.toRadians(camera.getYRot());
+			final double pitch = Math.toRadians(camera.getXRot());
+			final double lookX = -Math.sin(yaw) * Math.cos(pitch);
+			final double lookY = -Math.sin(pitch);
+			final double lookZ = Math.cos(yaw) * Math.cos(pitch);
+			final double toPointX = x - cameraPosition.x;
+			final double toPointY = y - cameraPosition.y;
+			final double toPointZ = z - cameraPosition.z;
+			inFrontOfCamera = toPointX * lookX + toPointY * lookY + toPointZ * lookZ >= 0;
 		}
 
 		return inFrontOfCamera && orthogonalDistanceFromCamera <= renderDistance ? orthogonalDistanceFromCamera : Integer.MAX_VALUE;

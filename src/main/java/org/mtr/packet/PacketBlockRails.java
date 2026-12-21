@@ -21,6 +21,11 @@ public final class PacketBlockRails extends PacketRequestResponseBase {
 	}
 
 	@Override
+	protected boolean isValidServerRequest(org.mtr.libraries.com.google.gson.JsonObject requestJson, @org.jspecify.annotations.Nullable net.minecraft.server.level.ServerPlayer serverPlayerEntity) {
+		return serverPlayerEntity == null || org.mtr.MTR.canEdit(serverPlayerEntity);
+	}
+
+	@Override
 	protected PacketRequestResponseBase getInstance(String content) {
 		return new PacketBlockRails(content);
 	}

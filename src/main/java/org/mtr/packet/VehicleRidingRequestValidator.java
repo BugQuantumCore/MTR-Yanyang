@@ -1,5 +1,6 @@
 package org.mtr.packet;
 
+import net.minecraft.server.level.ServerPlayer;
 import org.mtr.libraries.com.google.gson.JsonElement;
 import org.mtr.libraries.com.google.gson.JsonObject;
 
@@ -36,6 +37,18 @@ final class VehicleRidingRequestValidator {
 			final long ridingCar = car.getAsBigDecimal().longValueExact();
 			return ridingCar >= -1 && dismount == (ridingCar < 0) &&
 					isFiniteCoordinate(rider.get("x")) && isFiniteCoordinate(rider.get("y")) && isFiniteCoordinate(rider.get("z"));
+		} catch (RuntimeException e) {
+			return false;
+		}
+	}
+
+	static boolean isNearPlayer(JsonObject request, ServerPlayer player, double maxDistance) {
+		try {
+			final JsonObject rider = request.getAsJsonArray("ridingEntities").get(0).getAsJsonObject();
+			final double x = rider.get("x").getAsDouble();
+			final double y = rider.get("y").getAsDouble();
+			final double z = rider.get("z").getAsDouble();
+			return player.distanceToSqr(x, y, z) <= maxDistance * maxDistance;
 		} catch (RuntimeException e) {
 			return false;
 		}

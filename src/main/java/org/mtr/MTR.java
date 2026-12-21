@@ -78,6 +78,9 @@ public final class MTR {
         @Nullable
         private static Runnable sendWorldTimeUpdate;
         private static boolean canSendWorldTimeUpdate = true;
+        /** Consecutive watchdog checks with no SET_TIME response; a single slow TSC tick must not halt the server. */
+        private static int worldTimeMissedResponses;
+        private static final int MAX_WORLD_TIME_MISSED_RESPONSES = 3;
         private static boolean isDedicatedServer = true;
         private static int serverTick;
         private static long lastSavedMillis;
@@ -234,6 +237,8 @@ public final class MTR {
 
                         serverTick = 0;
                         lastSavedMillis = System.currentTimeMillis();
+                        canSendWorldTimeUpdate = true;
+                        worldTimeMissedResponses = 0;
                         sendWorldTimeUpdate = () -> {
                                 if (canSendWorldTimeUpdate) {
                                         canSendWorldTimeUpdate = false;
@@ -246,13 +251,25 @@ public final class MTR {
                                                         MILLIS_PER_MC_DAY,
                                                         minecraftServer.getGameRules().getBoolean(GameRules.RULE_DAYLIGHT)
                                                 ),
-                                                response -> canSendWorldTimeUpdate = true,
+                                                response -> {
+                                                        canSendWorldTimeUpdate = true;
+                                                        worldTimeMissedResponses = 0;
+                                                },
                                                 SerializedDataBase.class
                                         );
                                 } else {
-                                        MTR.LOGGER.error("Transport Simulation Core not responding; stopping Minecraft server!");
-                                        minecraftServer.halt(false);
-                                        canSendWorldTimeUpdate = true; // In singleplayer, this gives the player opportunity to re-enter world.
+                                        worldTimeMissedResponses++;
+                                        if (worldTimeMissedResponses >= MAX_WORLD_TIME_MISSED_RESPONSES) {
+                                                MTR.LOGGER.error("Transport Simulation Core has not responded for {} consecutive checks; stopping Minecraft server!", worldTimeMissedResponses);
+                                                minecraftServer.halt(false);
+                                                canSendWorldTimeUpdate = true; // In singleplayer, this gives the player opportunity to re-enter world.
+                                                worldTimeMissedResponses = 0;
+                                        } else {
+                                                // A long world save / GC pause can delay one SET_TIME reply. Only halt
+                                                // after several consecutive misses instead of on the first 25-second gap.
+                                                MTR.LOGGER.warn("Transport Simulation Core has not answered the SET_TIME check yet ({}/{}); will retry", worldTimeMissedResponses, MAX_WORLD_TIME_MISSED_RESPONSES);
+                                                canSendWorldTimeUpdate = true;
+                                        }
                                 }
                         };
 
@@ -273,7 +290,14 @@ public final class MTR {
                         ServerRailPaths.stop();
                         if (main != null) {
                                 main.stop();
+                                main = null;
                         }
+                        sendWorldTimeUpdate = null;
+                        canSendWorldTimeUpdate = true;
+                        worldTimeMissedResponses = 0;
+                        RAIL_ACTION_MODULES.clear();
+                        WORLD_ID_LIST.clear();
+                        Main.CLIENT_NAME_RESOLVER = null;
                         serverPort = 0;
                         RIDING_PLAYERS.clear();
                 });
@@ -352,6 +376,25 @@ public final class MTR {
                 // toward zero, so every position in the chunk west/north of the origin (-16 to -1)
                 // resolved to chunk 0 and the method answered for the wrong chunk.
                 return world.getChunkSource().getChunkNow(blockPos.getX() >> 4, blockPos.getZ() >> 4) != null && world.hasChunksAt(blockPos, blockPos);
+        }
+
+        /**
+         * Server-side edit permission: integrated-server (singleplayer/LAN host) players keep
+         * the existing open editing model; on a dedicated server only creative players or
+         * operators (permission level 2) may change stations, rails, signals or depots.
+         */
+        public static boolean canEdit(@Nullable ServerPlayer serverPlayerEntity) {
+                if (serverPlayerEntity == null) {
+                        return false;
+                }
+                if (!serverPlayerEntity.serverLevel().getServer().isDedicatedServer()) {
+                        return true;
+                }
+                return serverPlayerEntity.isCreative() || serverPlayerEntity.hasPermissions(2);
+        }
+
+        public static boolean isPlayerRiding(ServerPlayer serverPlayerEntity) {
+                return RIDING_PLAYERS.containsKey(serverPlayerEntity.getUUID());
         }
 
         public static void updateRidingEntity(ServerPlayer serverPlayerEntity, boolean dismount) {

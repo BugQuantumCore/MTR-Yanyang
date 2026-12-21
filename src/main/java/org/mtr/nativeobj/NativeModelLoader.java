@@ -23,8 +23,15 @@ public final class NativeModelLoader {
         public static final NativeModelLoader INSTANCE = new NativeModelLoader();
 
         private final AtomicInteger requestIds = new AtomicInteger();
+        private static final long BUILD_TIMEOUT_MILLIS = 15_000;
 
         private NativeModelLoader() {
+        }
+
+        /** A missing reply means the native side is wedged: stop trying instead of stalling every model. */
+        private static void onTimeout(NativeRuntime runtime) {
+                MTR.LOGGER.error("[wrvk] native build request timed out after {} ms; disabling the native pipeline", BUILD_TIMEOUT_MILLIS);
+                NativeRuntime.disable();
         }
 
         /**
@@ -71,8 +78,9 @@ public final class NativeModelLoader {
                         runtime.publish(ByteBuffer.allocate(4 + bodyBytes.length).order(ByteOrder.LITTLE_ENDIAN)
                                         .putInt(WrxRegion.MSG_LOAD_OBJ).put(bodyBytes).array());
 
-                        final ByteBuffer reply = runtime.awaitResult(requestId, 60_000);
+                        final ByteBuffer reply = runtime.awaitResult(requestId, BUILD_TIMEOUT_MILLIS);
                         if (reply == null) {
+                                onTimeout(runtime);
                                 return new NativeBuild(List.of());
                         }
                         // reply layout: requestId (skipped by awaitResult), groupCount,
@@ -137,8 +145,9 @@ public final class NativeModelLoader {
                         message.putFloat((float) translateZ);
                         runtime.publish(message.array());
 
-                        final ByteBuffer reply = runtime.awaitResult(requestId, 60_000);
+                        final ByteBuffer reply = runtime.awaitResult(requestId, BUILD_TIMEOUT_MILLIS);
                         if (reply == null) {
+                                onTimeout(runtime);
                                 return Placement.EMPTY;
                         }
                         final int instanceModelId = reply.getInt();
@@ -231,8 +240,9 @@ public final class NativeModelLoader {
                         runtime.publish(ByteBuffer.allocate(4 + bodyBytes.length).order(ByteOrder.LITTLE_ENDIAN)
                                         .putInt(WrxRegion.MSG_UPLOAD_MESH).put(bodyBytes).array());
 
-                        final ByteBuffer reply = runtime.awaitResult(requestId, 60_000);
+                        final ByteBuffer reply = runtime.awaitResult(requestId, BUILD_TIMEOUT_MILLIS);
                         if (reply == null) {
+                                onTimeout(runtime);
                                 return null;
                         }
                         final int instanceModelId = reply.getInt();

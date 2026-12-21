@@ -40,7 +40,13 @@ public abstract class PacketRequestResponseBase extends PacketHandler {
 
 	@Override
 	public final void runClient() {
-		runClientInbound(new JsonReader(Utilities.parseJson(content)));
+		final JsonObject rawJson = Utilities.parseJson(content);
+		runClientInbound(new JsonReader(rawJson), rawJson);
+	}
+
+	/** Variant that also exposes the raw JSON object so handlers can inspect top-level keys. */
+	protected void runClientInbound(JsonReader jsonReader, JsonObject rawJson) {
+		runClientInbound(jsonReader);
 	}
 
 	protected void runServerOutbound(ServerLevel serverWorld, @Nullable ServerPlayer serverPlayerEntity) {

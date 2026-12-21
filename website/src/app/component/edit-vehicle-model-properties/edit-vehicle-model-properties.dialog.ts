@@ -220,11 +220,19 @@ export class EditVehicleModelPropertiesDialog {
 		isValid: (data: T) => boolean,
 		writeMatchingKeys: { isEqual: (data: T) => boolean, write: (matchingKey: string) => void }[],
 	): { [key: string]: number } {
-		const outputList: { [key: string]: number } = {};
+		// Null-prototype map: keys like "constructor" / "__proto__" must not resolve to
+		// inherited prototype members. Duplicate display names get a unique suffix so the
+		// second model cannot overwrite the first model's index.
+		const outputList: { [key: string]: number } = Object.create(null);
 		for (let i = 0; i < list.length; i++) {
 			const data = list[i];
 			if (isValid(data)) {
-				const key = keySupplier(data);
+				const baseKey = keySupplier(data);
+				let key = baseKey;
+				let suffix = 2;
+				while (Object.prototype.hasOwnProperty.call(outputList, key)) {
+					key = `${baseKey} (${suffix++})`;
+				}
 				writeMatchingKeys.forEach(({isEqual, write}) => {
 					if (isEqual(data)) {
 						write(key);
@@ -241,8 +249,9 @@ export class EditVehicleModelPropertiesDialog {
 		customList: { [key: string]: number }, minecraftList: { [key: string]: number },
 		customMatch: (index: number) => void, minecraftMatch: (index: number) => void, noneMatch: () => void,
 	) {
-		const index1 = key ? customList[key] : undefined;
-		const index2 = key ? minecraftList[key] : undefined;
+		const hasKey = (list: { [key: string]: number }, value: string) => Object.prototype.hasOwnProperty.call(list, value);
+		const index1 = key && hasKey(customList, key) ? customList[key] : undefined;
+		const index2 = key && hasKey(minecraftList, key) ? minecraftList[key] : undefined;
 		if (index1 !== undefined) {
 			customMatch(index1);
 		} else if (index2 !== undefined) {

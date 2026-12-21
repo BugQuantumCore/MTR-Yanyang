@@ -12,7 +12,6 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectList;
 import org.mtr.registry.RegistryServer;
 
-import java.util.Random;
 import java.util.stream.Collectors;
 
 public final class PacketFetchArrivals extends PacketHandler {
@@ -22,7 +21,11 @@ public final class PacketFetchArrivals extends PacketHandler {
 	private final ObjectArrayList<String> responses = new ObjectArrayList<>();
 	private final long callbackId;
 
-	private static final Long2ObjectAVLTreeMap<Callback> CALLBACKS = new Long2ObjectAVLTreeMap<>();
+	private static final Long2ObjectAVLTreeMap<PendingCallback> CALLBACKS = new Long2ObjectAVLTreeMap<>();
+	private static final long CALLBACK_EXPIRY_MILLIS = 60_000;
+
+	private record PendingCallback(Callback callback, long createdAtMillis) {
+	}
 
 	public PacketFetchArrivals(PacketBufferReceiver packetBufferReceiver) {
 		platformIds = new LongAVLTreeSet();
@@ -44,8 +47,24 @@ public final class PacketFetchArrivals extends PacketHandler {
 	public PacketFetchArrivals(LongAVLTreeSet platformIds, Callback callback) {
 		this.platformIds = platformIds;
 		responseTime = 0;
-		callbackId = new Random().nextLong();
-		CALLBACKS.put(callbackId, callback);
+		callbackId = java.util.concurrent.ThreadLocalRandom.current().nextLong();
+		final long now = System.currentTimeMillis();
+		synchronized (CALLBACKS) {
+			final var iterator = CALLBACKS.long2ObjectEntrySet().iterator();
+			while (iterator.hasNext()) {
+				if (now - iterator.next().getValue().createdAtMillis() > CALLBACK_EXPIRY_MILLIS) {
+					iterator.remove();
+				}
+			}
+			CALLBACKS.put(callbackId, new PendingCallback(callback, now));
+		}
+	}
+
+	/** Drop unanswered callbacks when the connection ends so they cannot accumulate across sessions. */
+	public static void clearCallbacks() {
+		synchronized (CALLBACKS) {
+			CALLBACKS.clear();
+		}
 	}
 
 	private PacketFetchArrivals(long responseTime, ObjectArrayList<ArrivalResponse> arrivalResponses, long callbackId) {
@@ -73,9 +92,12 @@ public final class PacketFetchArrivals extends PacketHandler {
 
 	@Override
 	public void runClient() {
-		final Callback callback = CALLBACKS.remove(callbackId);
-		if (callback != null) {
-			callback.accept(responseTime, responses.stream().map(response -> new ArrivalResponse(new JsonReader(Utilities.parseJson(response)))).collect(Collectors.toCollection(ObjectArrayList::new)));
+		final PendingCallback pending;
+		synchronized (CALLBACKS) {
+			pending = CALLBACKS.remove(callbackId);
+		}
+		if (pending != null) {
+			pending.callback().accept(responseTime, responses.stream().map(response -> new ArrivalResponse(new JsonReader(Utilities.parseJson(response)))).collect(Collectors.toCollection(ObjectArrayList::new)));
 		}
 	}
 

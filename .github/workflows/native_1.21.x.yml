@@ -421,7 +421,7 @@ jobs:
           # that branch, so there is no patch to apply at build time.
           repository: BugQuantumCore/MTR-Yanyang
           # circularClamp guards (yanyang.22) + the simulator-list accessor for the in-game conflict panel; immutable for reproducible builds.
-          ref: '77eb303d69b5520c29848bdbb52b5ad41e98610b'
+          ref: '1eb57b700ead90b3af3aa368e2ca2314700c653c'
           path: Transport-Simulation-Core
 
       - name: Download natives

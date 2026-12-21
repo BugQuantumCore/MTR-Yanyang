@@ -52,7 +52,17 @@ public final class PacketUpdateVehicleRidingEntities extends PacketRequestRespon
 
 	@Override
 	protected boolean isValidServerRequest(JsonObject requestJson, @Nullable ServerPlayer serverPlayerEntity) {
-		return serverPlayerEntity != null && VehicleRidingRequestValidator.isValid(requestJson, serverPlayerEntity.getUUID(), dismount);
+		if (serverPlayerEntity == null || !VehicleRidingRequestValidator.isValid(requestJson, serverPlayerEntity.getUUID(), dismount)) {
+			return false;
+		}
+		if (MTR.isPlayerRiding(serverPlayerEntity)) {
+			return true;
+		}
+		// Not riding yet: only an initial boarding request within reach of the claimed
+		// vehicle coordinates is accepted. Without this a modified client could toggle the
+		// server-side riding state (noPhysics/noGravity) from anywhere. Dismounting while
+		// not riding is a no-op and rejected too.
+		return !dismount && VehicleRidingRequestValidator.isNearPlayer(requestJson, serverPlayerEntity, 8);
 	}
 
 	@Override

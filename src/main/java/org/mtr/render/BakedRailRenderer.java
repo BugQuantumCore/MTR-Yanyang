@@ -129,6 +129,13 @@ public final class BakedRailRenderer implements IGui {
          * share a bake.
          */
         private static final Reference2ObjectOpenHashMap<Rail, BakedRail> BAKED = new Reference2ObjectOpenHashMap<>();
+        /**
+         * Rails touched by each region cell. Dirty-batch rebuilds and chunk-load light
+         * invalidation used to scan every baked rail in the world; looking up only the
+         * rails of the affected cell keeps them proportional to the region instead of
+         * the whole network.
+         */
+        private static final Long2ObjectOpenHashMap<ReferenceOpenHashSet<Rail>> CELL_RAILS = new Long2ObjectOpenHashMap<>();
         private static final ReferenceOpenHashSet<Rail> UNBAKEABLE = new ReferenceOpenHashSet<>();
         private static final Object2ObjectOpenHashMap<BatchKey, Batch> BATCHES = new Object2ObjectOpenHashMap<>();
         private static final ObjectArrayList<Batch> READY_BATCHES = new ObjectArrayList<>();
@@ -214,6 +221,7 @@ public final class BakedRailRenderer implements IGui {
                                 return false;
                         }
                         BAKED.put(rail, baked);
+                        indexBaked(rail, baked);
                 }
                 baked.lastUsedFrame = frameCounter;
 
@@ -307,7 +315,9 @@ public final class BakedRailRenderer implements IGui {
                                                         // Keep the old VBO drawing until the dirty rebuild lands:
                                                         // included[] still names this rail, so render() keeps
                                                         // returning true and nothing flickers or doubles.
+                                                        unindexBaked(rail, baked);
                                                         entry.setValue(rebaked);
+                                                        indexBaked(rail, rebaked);
                                                         for (final var cellEntry : rebaked.bucketsByCell.long2ObjectEntrySet()) {
                                                                 for (final Bucket bucket : cellEntry.getValue().keySet()) {
                                                                         batchFor(cellEntry.getLongKey(), bucket).dirty = true;
@@ -402,12 +412,26 @@ public final class BakedRailRenderer implements IGui {
                 final double minZ = chunkZ * 16 - CHUNK_LIGHT_BLEED;
                 final double maxZ = (chunkZ + 1) * 16 + CHUNK_LIGHT_BLEED;
                 final long now = System.nanoTime();
-                BAKED.forEach((rail, baked) -> {
-                        if (rail.railMath.minX <= maxX && rail.railMath.maxX >= minX && rail.railMath.minZ <= maxZ && rail.railMath.maxZ >= minZ) {
-                                baked.lightDirty = true;
-                                baked.lastLightSampleNanos = now;
+                final int cellSize = effectiveCellSize();
+                final int minCellX = Math.floorDiv((int) Math.floor(minX), cellSize);
+                final int maxCellX = Math.floorDiv((int) Math.floor(maxX), cellSize);
+                final int minCellZ = Math.floorDiv((int) Math.floor(minZ), cellSize);
+                final int maxCellZ = Math.floorDiv((int) Math.floor(maxZ), cellSize);
+                for (int cellX = minCellX; cellX <= maxCellX; cellX++) {
+                        for (int cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
+                                final ReferenceOpenHashSet<Rail> rails = CELL_RAILS.get((((long) cellX) << 32) ^ (cellZ & 0xFFFFFFFFL));
+                                if (rails == null) {
+                                        continue;
+                                }
+                                rails.forEach(rail -> {
+                                        final BakedRail baked = BAKED.get(rail);
+                                        if (baked != null && rail.railMath.minX <= maxX && rail.railMath.maxX >= minX && rail.railMath.minZ <= maxZ && rail.railMath.maxZ >= minZ) {
+                                                baked.lightDirty = true;
+                                                baked.lastLightSampleNanos = now;
+                                        }
+                                });
                         }
-                });
+                }
         }
 
         /**
@@ -419,6 +443,7 @@ public final class BakedRailRenderer implements IGui {
                 BATCHES.values().forEach(Batch::close);
                 BATCHES.clear();
                 BAKED.clear();
+                CELL_RAILS.clear();
                 READY_BATCHES.clear();
                 UNBAKEABLE.clear();
                 totalBakedVertices = 0;
@@ -556,7 +581,26 @@ public final class BakedRailRenderer implements IGui {
                 return !lights.equals(baked.lights);
         }
 
+        private static void indexBaked(Rail rail, BakedRail baked) {
+                for (final long cell : baked.bucketsByCell.keySet()) {
+                        CELL_RAILS.computeIfAbsent(cell, ignored -> new ReferenceOpenHashSet<>()).add(rail);
+                }
+        }
+
+        private static void unindexBaked(Rail rail, BakedRail baked) {
+                for (final long cell : baked.bucketsByCell.keySet()) {
+                        final ReferenceOpenHashSet<Rail> rails = CELL_RAILS.get(cell);
+                        if (rails != null) {
+                                rails.remove(rail);
+                                if (rails.isEmpty()) {
+                                        CELL_RAILS.remove(cell);
+                                }
+                        }
+                }
+        }
+
         private static void removeBaked(Rail rail, BakedRail baked) {
+                unindexBaked(rail, baked);
                 totalBakedVertices -= baked.vertexCount;
                 for (final var cellEntry : baked.bucketsByCell.long2ObjectEntrySet()) {
                         for (final Bucket bucket : cellEntry.getValue().keySet()) {
@@ -594,8 +638,13 @@ public final class BakedRailRenderer implements IGui {
                 double maxX = -Double.MAX_VALUE;
                 double maxY = -Double.MAX_VALUE;
                 double maxZ = -Double.MAX_VALUE;
-                for (final var entry : BAKED.reference2ObjectEntrySet()) {
-                        final BakedRail baked = entry.getValue();
+                final ReferenceOpenHashSet<Rail> cellRails = CELL_RAILS.get(batch.key.cell());
+                if (cellRails != null) {
+                    for (final Rail rail : cellRails) {
+                        final BakedRail baked = BAKED.get(rail);
+                        if (baked == null) {
+                                continue;
+                        }
                         final Object2ObjectOpenHashMap<Bucket, Recorder> buckets = baked.bucketsByCell.get(batch.key.cell());
                         if (buckets == null) {
                                 continue;
@@ -603,7 +652,7 @@ public final class BakedRailRenderer implements IGui {
                         final Recorder recorder = buckets.get(bucket);
                         if (recorder != null && recorder.vertices > 0) {
                                 recorders.add(recorder);
-                                included.add(entry.getKey());
+                                included.add(rail);
                                 vertexCount += recorder.vertices;
                                 minX = Math.min(minX, batch.transform.getX() + recorder.minX);
                                 minY = Math.min(minY, recorder.minY);
@@ -612,6 +661,7 @@ public final class BakedRailRenderer implements IGui {
                                 maxY = Math.max(maxY, recorder.maxY);
                                 maxZ = Math.max(maxZ, batch.transform.getZ() + recorder.maxZ);
                         }
+                    }
                 }
 
                 final NewOptimizedModel oldModel = batch.model;

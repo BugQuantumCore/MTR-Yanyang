@@ -302,6 +302,8 @@ public final class MTRClient {
 
                 EventRegistryClient.registerClientJoin(() -> {
                         MinecraftClientData.reset();
+                        invalidateDepotCache();
+                        org.mtr.render.RenderStationNameTiled.clearCache();
                         DynamicTextureCache.instance.close();
                         DynamicTextureCache.instance = new DynamicTextureCache();
                         lastMillis = System.currentTimeMillis();
@@ -329,8 +331,12 @@ public final class MTRClient {
                 });
 
                 EventRegistryClient.registerClientDisconnect(() -> {
+                        invalidateDepotCache();
+                        org.mtr.render.RenderStationNameTiled.clearCache();
                         RegistryClient.clearPacketBuffers();
                         BlockTrainAnnouncer.clearQueue();
+                        org.mtr.packet.PacketFetchArrivals.clearCallbacks();
+                        MinecraftClientData.reset();
                         lastClientWorld = null;
                         if (mapTileProvider != null) {
                                 mapTileProvider.close();
@@ -347,7 +353,9 @@ public final class MTRClient {
                         org.mtr.resource.SignResource.clearCaches();
                         VehicleWeatherCover.clear();
                         RenderSignalBase.clearNodePosCache();
+                        org.mtr.render.MainRenderer.clearRenderQueues();
                         DynamicTextureCache.instance.close();
+                        DynamicTextureCache.instance = new DynamicTextureCache();
                         if (webserver != null) {
                                 webserver.stop();
                                 webserver = null;
@@ -421,9 +429,9 @@ public final class MTRClient {
                         if (lastUpdatePacketMillis == 0) {
                                 lastUpdatePacketMillis = getGameMillis() + 500;
                         }
-                        if (mapTileProvider != null) {
-                                mapTileProvider.getTile(chunk.getPos().getWorldPosition());
-                        }
+                        // Map tiles are generated incrementally by MapTileResource when the map UI
+                        // actually requests them; requesting a 256x256 tile synchronously from the
+                        // chunk-load callback ran ~66k world queries on the render thread per tile.
                         // Freshly loaded chunk light invalidates the baked rail geometry around it.
                         org.mtr.render.BakedRailRenderer.onChunkLoaded(chunk.getPos().x, chunk.getPos().z);
                 });
@@ -488,11 +496,26 @@ public final class MTRClient {
                 }
         }
 
+        private static final org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Depot> DEPOT_LOOKUP_CACHE = new org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+
+        public static void invalidateDepotCache() {
+                DEPOT_LOOKUP_CACHE.clear();
+        }
+
         @Nullable
         public static Depot findDepot(BlockPos blockPos) {
+                final long key = blockPos.asLong();
+                final Depot cached = DEPOT_LOOKUP_CACHE.get(key);
+                if (cached != null) {
+                        return cached;
+                }
                 final Position position = MTR.blockPosToPosition(blockPos);
                 for (final Depot depot : MinecraftClientData.getInstance().depots) {
                         if (depot.inArea(position)) {
+                                if (DEPOT_LOOKUP_CACHE.size() > 512) {
+                                        DEPOT_LOOKUP_CACHE.clear();
+                                }
+                                DEPOT_LOOKUP_CACHE.put(key, depot);
                                 return depot;
                         }
                 }

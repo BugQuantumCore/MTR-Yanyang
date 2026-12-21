@@ -58,7 +58,10 @@ export class SoundComponent {
 
 	private send() {
 		if (this.canSend && this.previouslySentValue != this.sliderValue) {
-			this.dataService.sendGetRequest(`operation/play-sound?${this.parameters}&id=${this.soundId}&value=${this.sliderValue}`);
+			// play-sound returns the full ResourceWrapper, but it must never replace the
+			// service's object graph: dialogs hold references to the current wrapper and
+			// would silently lose edits made after auditioning a sound.
+			this.dataService.sendGetRequest(`operation/play-sound?${this.parameters}&id=${encodeURIComponent(this.soundId)}&value=${encodeURIComponent(this.sliderValue)}`, undefined, false);
 			this.canSend = false;
 			this.previouslySentValue = this.sliderValue;
 			setTimeout(() => {

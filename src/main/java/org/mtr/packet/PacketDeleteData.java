@@ -1,6 +1,7 @@
 package org.mtr.packet;
 
 import net.minecraft.server.level.ServerLevel;
+import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
 import org.mtr.block.BlockNode;
 import org.mtr.client.MinecraftClientData;
@@ -38,6 +39,11 @@ public final class PacketDeleteData extends PacketRequestResponseBase {
 		final DeleteDataResponse deleteDataResponse = new DeleteDataResponse(jsonReader);
 		deleteDataResponse.write(MinecraftClientData.getInstance());
 		deleteDataResponse.write(MinecraftClientData.getDashboardInstance());
+	}
+
+	@Override
+	protected boolean isValidServerRequest(JsonObject requestJson, @Nullable net.minecraft.server.level.ServerPlayer serverPlayerEntity) {
+		return serverPlayerEntity == null || MTR.canEdit(serverPlayerEntity);
 	}
 
 	@Override

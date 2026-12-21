@@ -39,10 +39,11 @@ version, resource pack and driver; unit tests cannot establish visual parity.
 - `FLAG_RENDER_THREAD_FRAMES` (`1 << 5`) prohibits the poller from recording
   frames. Every frame submission completes synchronously on the Java render
   thread, before Minecraft records another command into that buffer.
-- The default shared-memory mode uses two small JNI entry points for frame
-  submission and shutdown on **JDK 21+**. No geometry crosses JNI arguments.
-- The optional **JDK 22+** FFM mode uses the final `FunctionDescriptor` API.
-  The two modes share the same native handlers and shared-memory payload.
+- Java reaches every native entry point through the **JDK 22+** final
+  `FunctionDescriptor` API (Panama FFM). No JNI is used anywhere on the
+  Java/native boundary; on older JVMs the native recorder stays inactive and the
+  Java renderer is used. No geometry crosses the downcall boundary — payloads
+  travel through the shared-memory region and FFM only drives the control calls.
 - Java publishes shared counters with acquire/release VarHandles, paired with
   Rust atomic accesses. Rust bounds every queue against its actual mapping.
 - `FrameHeader.reserved1a` bit 0 (`FRAME_FLAG_HOST_DYNAMIC_STATE`) preserves

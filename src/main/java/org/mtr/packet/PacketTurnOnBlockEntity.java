@@ -37,6 +37,9 @@ public final class PacketTurnOnBlockEntity extends PacketHandler {
 
 	@Override
 	public void runServer(MinecraftServer minecraftServer, ServerPlayer serverPlayerEntity) {
+		if (!MTR.canEdit(serverPlayerEntity)) {
+			return;
+		}
 		final Level world = serverPlayerEntity.serverLevel();
 		if (!MTR.isChunkLoaded(world, blockPos)) {
 			return;

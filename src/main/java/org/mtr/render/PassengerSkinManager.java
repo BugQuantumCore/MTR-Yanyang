@@ -153,6 +153,10 @@ public final class PassengerSkinManager {
 		generation.incrementAndGet();
 		skinPool = null;
 		fetchStarted.set(false);
+		// TextureManager drops every DynamicTexture on a resource reload; reusing the old
+		// PlayerSkin records made passengers bind to released texture ids (purple/black
+		// missing skin) until the game restarted.
+		registeredSkins.clear();
 	}
 
 	private static void ensureLoaded() {

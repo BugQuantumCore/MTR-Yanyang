@@ -36,6 +36,18 @@ public final class MapTileResource extends CachedFileResource {
 
 	private static final int LIFESPAN = 3000;
 	private static final int WATER_DEPTH_CHECK = 16;
+	/**
+	 * Columns rendered per game call. A tile is 256 columns of 256 samples; doing all
+	 * of them synchronously (about 66k world queries) in the chunk-load callback or the
+	 * map UI rendered a visible frame spike. Four columns per request completes a tile
+	 * in roughly a second of visible frames while keeping each step sub-millisecond.
+	 */
+	private static final int COLUMNS_PER_STEP = 4;
+
+	@Nullable
+	private ImageConverter pendingConverter;
+	private int pendingColumn;
+	private boolean generating;
 
 	// See https://github.com/jpenilla/squaremap/blob/master/common/src/main/java/xyz/jpenilla/squaremap/common/data/BiomeColors.java
 	private static final ObjectArrayList<Block> GRASS_COLOR_BLOCKS = ObjectArrayList.of(
@@ -67,73 +79,98 @@ public final class MapTileResource extends CachedFileResource {
 
 	@Override
 	protected byte @Nullable [] generate(byte @Nullable [] oldData) {
-		final ImageConverter imageConverter = new ImageConverter(oldData);
+		if (pendingConverter == null) {
+			pendingConverter = new ImageConverter(oldData);
+			pendingColumn = 0;
+		}
+		final int endColumn = Math.min(MapTileProvider.TILE_SIZE, pendingColumn + COLUMNS_PER_STEP);
+		while (pendingColumn < endColumn) {
+			renderColumn(pendingConverter, pendingColumn);
+			pendingColumn++;
+		}
+		if (pendingColumn < MapTileProvider.TILE_SIZE) {
+			generating = true;
+			return oldData;
+		}
+		final ImageConverter converter = pendingConverter;
+		pendingConverter = null;
+		pendingColumn = 0;
+		generating = false;
+		return converter.modified ? converter.convert() : oldData;
+	}
 
-		for (int x = 0; x < MapTileProvider.TILE_SIZE; x++) {
-			Integer previousY = null;
-			for (int z = -1; z < MapTileProvider.TILE_SIZE; z++) {
-				final int blockX = chunkX * MapTileProvider.TILE_SIZE + x;
-				final int blockZ = chunkZ * MapTileProvider.TILE_SIZE + z;
+	@Override
+	protected boolean isGenerationPending() {
+		return generating;
+	}
 
-				// Only draw for loaded chunks
-				if (world.getChunkSource().hasChunk(SectionPos.posToSectionCoord(blockX), SectionPos.posToSectionCoord(blockZ))) {
-					// Find appropriate Y level
-					final int topY = world.getHeight(Heightmap.Types.MOTION_BLOCKING, blockX, blockZ) - 1;
-					final int blockY;
-					if (mapType == MapTileProvider.MapType.DYNAMIC && y < topY) {
-						int currentY = y;
-						while (true) {
+	@Override
+	protected long getRegenerateDelayMillis() {
+		return generating ? 0L : super.getRegenerateDelayMillis();
+	}
+
+	private void renderColumn(ImageConverter imageConverter, int x) {
+		Integer previousY = null;
+		for (int z = -1; z < MapTileProvider.TILE_SIZE; z++) {
+			final int blockX = chunkX * MapTileProvider.TILE_SIZE + x;
+			final int blockZ = chunkZ * MapTileProvider.TILE_SIZE + z;
+
+			// Only draw for loaded chunks
+			if (world.getChunkSource().hasChunk(SectionPos.posToSectionCoord(blockX), SectionPos.posToSectionCoord(blockZ))) {
+				// Find appropriate Y level
+				final int topY = world.getHeight(Heightmap.Types.MOTION_BLOCKING, blockX, blockZ) - 1;
+				final int blockY;
+				if (mapType == MapTileProvider.MapType.DYNAMIC && y < topY) {
+					int currentY = y;
+					while (true) {
 //? if >= 1.21.4 {
-							final int minY = world.getMinY();
+						final int minY = world.getMinY();
 //? } else {
-							/*final int minY = world.getMinBuildHeight();
+						/*final int minY = world.getMinBuildHeight();
 //
 *///? }
-							if (currentY < minY || !world.isEmptyBlock(new BlockPos(blockX, currentY, blockZ))) {
-								break;
-							} else {
-								currentY--;
-							}
+						if (currentY < minY || !world.isEmptyBlock(new BlockPos(blockX, currentY, blockZ))) {
+							break;
+						} else {
+							currentY--;
 						}
-						blockY = currentY;
-					} else {
-						blockY = topY;
 					}
-
-					// Shade or highlight based on the previous row's elevation
-					final float elevationShadow = previousY == null ? 0 : (blockY > previousY ? 1 : (blockY < previousY ? 0.8F : 0.9F));
-					previousY = blockY;
-
-					// If there is no elevation data of the row above, don't draw
-					if (elevationShadow == 0 && (z < 0 || imageConverter.hasPixel(x, z))) {
-						continue;
-					}
-
-					final float newElevationShadow = elevationShadow == 0 ? 0.9F : elevationShadow;
-					final BlockPos finalPos = new BlockPos(blockX, blockY, blockZ);
-
-					// Figure out light level
-					final float lightLevel;
-					if (mapType == MapTileProvider.MapType.DYNAMIC) {
-						final BlockPos lightReferencePos = finalPos.above();
-						lightLevel = (Math.max(world.getBrightness(LightLayer.BLOCK, lightReferencePos), world.getBrightness(LightLayer.SKY, lightReferencePos)) + 5) / 20F;
-					} else {
-						lightLevel = 1;
-					}
-
-					// Blend and draw pixel
-					final Color color = getBlockColor(finalPos);
-					final int r = Math.round(color.getRed() * newElevationShadow * lightLevel);
-					final int g = Math.round(color.getGreen() * newElevationShadow * lightLevel);
-					final int b = Math.round(color.getBlue() * newElevationShadow * lightLevel);
-					imageConverter.setPixel(x, z, new Color(r, g, b).getRGB());
+					blockY = currentY;
 				} else {
-					previousY = null;
+					blockY = topY;
 				}
+
+				// Shade or highlight based on the previous row's elevation
+				final float elevationShadow = previousY == null ? 0 : (blockY > previousY ? 1 : (blockY < previousY ? 0.8F : 0.9F));
+				previousY = blockY;
+
+				// If there is no elevation data of the row above, don't draw
+				if (elevationShadow == 0 && (z < 0 || imageConverter.hasPixel(x, z))) {
+					continue;
+				}
+
+				final float newElevationShadow = elevationShadow == 0 ? 0.9F : elevationShadow;
+				final BlockPos finalPos = new BlockPos(blockX, blockY, blockZ);
+
+				// Figure out light level
+				final float lightLevel;
+				if (mapType == MapTileProvider.MapType.DYNAMIC) {
+					final BlockPos lightReferencePos = finalPos.above();
+					lightLevel = (Math.max(world.getBrightness(LightLayer.BLOCK, lightReferencePos), world.getBrightness(LightLayer.SKY, lightReferencePos)) + 5) / 20F;
+				} else {
+					lightLevel = 1;
+				}
+
+				// Blend and draw pixel
+				final Color color = getBlockColor(finalPos);
+				final int r = Math.round(color.getRed() * newElevationShadow * lightLevel);
+				final int g = Math.round(color.getGreen() * newElevationShadow * lightLevel);
+				final int b = Math.round(color.getBlue() * newElevationShadow * lightLevel);
+				imageConverter.setPixel(x, z, new Color(r, g, b).getRGB());
+			} else {
+				previousY = null;
 			}
 		}
-
-		return imageConverter.modified ? imageConverter.convert() : oldData;
 	}
 
 	@Override
@@ -196,6 +233,9 @@ public final class MapTileResource extends CachedFileResource {
 			vertexBuffer.close();
 			vertexBuffer = null;
 		}
+		pendingConverter = null;
+		pendingColumn = 0;
+		generating = false;
 	}
 
 	@Nullable

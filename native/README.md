@@ -35,13 +35,12 @@ Java (org.mtr.nativeobj)         Rust (rust/wrxr)                C++ (native/)
 * **Protocol v3** — the control handshake rejects older native libraries. The
   `FRM2` header/item layout is unchanged; v3 adds synchronous host recording,
   inherited host viewport/scissor, and up to 4096 host texture references.
-* **Transports** — the "Java 与 C++ 通信方式" setting:
-  * *共享内存* (default): the Rust poller drains build queues. JDK 21+ invokes
-    two zero-payload JNI entry points for frame recording and shutdown; draw
-    command recording stays on the Java render thread.
-  * *Panama FFM* (JDK 22+): `Linker.downcallHandle` invokes the same
-    `wr_submit_builds`/`wr_submit_frame` handlers directly. A render-thread flag
-    prevents the build poller from touching host command buffers.
+* **Transport** — Panama FFM control calls over a shared-memory payload region:
+  * `Linker.downcallHandle` (JDK 22+) invokes the `wr_boot`, `wr_submit_builds`,
+    `wr_submit_frame` and `wr_shutdown` entry points directly; draw command
+    recording stays on the Java render thread.
+  * There is no JNI entry point and no background poller. On JDK 21 and older
+    the native recorder stays inactive and the Java renderer is used.
 * **Protocol** — see `include/wrx/wrx.hpp`; mirrored in
   `rust/wrxr/src/protocol.rs` and `org.mtr.nativeobj.WrxRegion`
   (three sides, one contract — the Rust port caught and fixed one
@@ -71,7 +70,7 @@ Java (org.mtr.nativeobj)         Rust (rust/wrxr)                C++ (native/)
 ```bash
 native/build.sh wrobj_tests run   # parser/builder semantics
 native/build.sh wrvk_tests  run   # command stream, domain integration, memory layout, cache, leaks
-native/build.sh wrctor_tests run  # dlopen boot, JNI entry points and teardown
+native/build.sh wrctor_tests run  # dlopen boot, C ABI entry points and teardown
 (cd native/rust/wrxr && cargo test --release --offline)
                                    # transport round-trips, bounds, frame ownership,
                                    # poison advancement, wr_* ABI, poller

@@ -7,6 +7,9 @@ import {catchError, EMPTY, Observable} from "rxjs";
 export class DataService {
 	private resourceWrapperDTO?: ResourceWrapperDTO;
 	private status: "loading" | "ok" | "error" = "loading";
+	private errorMessage = "";
+	private requestSequence = 0;
+	private lastAppliedWrapperSequence = 0;
 
 	constructor(private readonly httpClient: HttpClient) {
 		this.sendGetRequest("operation/refresh");
@@ -18,11 +21,11 @@ export class DataService {
 			const resourceWrapperDTOCopy: ResourceWrapperDTO = JSON.parse(JSON.stringify(this.resourceWrapperDTO));
 			resourceWrapperDTOCopy.minecraftModelResources.length = 0;
 			resourceWrapperDTOCopy.minecraftTextureResources.length = 0;
-			this.sendPostRequest(`operation/update?${id ? `id=${id}` : ""}`, resourceWrapperDTOCopy, "text/plain", () => {
+			this.sendPostRequest(`operation/update?${id ? `id=${encodeURIComponent(id)}` : ""}`, resourceWrapperDTOCopy, "text/plain", () => {
 				if (skipResourceWrapperSync) {
 					this.resourceWrapperDTO = tempResourceWrapperDTO;
 				}
-			});
+			}, !skipResourceWrapperSync);
 		}
 	}
 
@@ -75,6 +78,14 @@ export class DataService {
 		return this.status;
 	}
 
+	public getErrorMessage() {
+		return this.errorMessage;
+	}
+
+	public clearError() {
+		this.errorMessage = "";
+	}
+
 	public hasData() {
 		return !!this.resourceWrapperDTO;
 	}
@@ -87,21 +98,43 @@ export class DataService {
 		return this.resourceWrapperDTO?.exportDirectory ?? "";
 	}
 
-	public sendGetRequest(endpoint: string, callback?: () => void) {
-		this.sendRequest(this.httpClient.get<ResourceWrapperDTO>(DataService.getUrl(endpoint)), callback);
+	public sendGetRequest(endpoint: string, callback?: () => void, replaceWrapper = true, onError?: () => void) {
+		this.sendRequest(this.httpClient.get<ResourceWrapperDTO>(DataService.getUrl(endpoint)), callback, replaceWrapper, onError);
 	}
 
-	public sendPostRequest(endpoint: string, body: any, contentType?: string, callback?: () => void) {
-		this.sendRequest(this.httpClient.post<ResourceWrapperDTO>(DataService.getUrl(endpoint), body, contentType ? {headers: {"content-type": contentType}} : undefined), callback);
+	public sendPostRequest(endpoint: string, body: any, contentType?: string, callback?: () => void, replaceWrapper = true, onError?: () => void) {
+		this.sendRequest(this.httpClient.post<ResourceWrapperDTO>(DataService.getUrl(endpoint), body, contentType ? {headers: {"content-type": contentType}} : undefined), callback, replaceWrapper, onError);
 	}
 
-	private sendRequest(request: Observable<ResourceWrapperDTO>, callback?: () => void) {
-		request.pipe(catchError(() => {
-			this.status = "error";
+	private sendRequest(request: Observable<ResourceWrapperDTO>, callback?: () => void, replaceWrapper = true, onError?: () => void) {
+		const sequence = ++this.requestSequence;
+		request.pipe(catchError((error: any) => {
+			const serverError = error?.error;
+			const message = typeof serverError === "string" && serverError.trim()
+				? serverError.trim()
+				: typeof serverError?.error === "string" ? serverError.error
+				: typeof serverError?.message === "string" ? serverError.message
+				: error?.message ? `${error.message}` : "请求失败";
+			this.errorMessage = message;
+			// A failed action keeps the current editor state and shows the server's message;
+			// only a failed initial load has no UI to keep.
+			if (!this.resourceWrapperDTO) {
+				this.status = "error";
+			}
+			if (onError) {
+				onError();
+			}
 			return EMPTY;
 		})).subscribe(data => {
+			if (replaceWrapper && sequence < this.lastAppliedWrapperSequence) {
+				return;
+			}
 			this.status = "ok";
-			this.resourceWrapperDTO = data;
+			this.errorMessage = "";
+			if (replaceWrapper) {
+				this.lastAppliedWrapperSequence = sequence;
+				this.resourceWrapperDTO = data;
+			}
 			if (callback) {
 				callback();
 			}
@@ -109,7 +142,9 @@ export class DataService {
 	}
 
 	public static getUrl(endpoint: string) {
-		const pathName = document.location.pathname;
-		return `${document.location.origin}${pathName.substring(0, pathName.length - 8)}mtr/api/creator/${endpoint}`;
+		// Resolve against <base href> / the current document directory instead of
+		// blindly chopping 8 characters off the pathname (which broke when the app
+		// was opened as /creator/index.html).
+		return new URL(`mtr/api/creator/${endpoint}`, document.baseURI).toString();
 	}
 }

@@ -198,11 +198,11 @@ public final class VehicleModel extends VehicleModelSchema {
 			modelLoaderBase = blockbenchModelLoader;
 		} else if (modelResource.endsWith(".obj")) {
 			final ObjModelLoader objModelLoader = new ObjModelLoader(texture);
-			// Resource fetch itself happens here (cheap when cached, off the main thread
-			// once the cache is warm); the heavy ObjReader / MtlReader / face walk runs on
-			// the worker — see docs/PERFORMANCE.md §1.2.
+			// The OBJ text itself is read on the worker thread (zip decompression during a
+			// reload used to happen synchronously on the render thread); the ObjReader /
+			// MtlReader / face walk run there as well — see docs/PERFORMANCE.md §1.2.
 			objModelLoader.loadModel(
-				resourceProvider.get(CustomResourceTools.formatIdentifierWithDefault(modelResource, "obj")),
+				() -> resourceProvider.get(CustomResourceTools.formatIdentifierWithDefault(modelResource, "obj")),
 				mtlString -> resourceProvider.get(CustomResourceTools.getResourceFromSamePath(modelResource, mtlString, "mtl")),
 				textureString -> StringUtils.isEmpty(textureString) ? ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/white.png") : StringUtils.equals(textureString, "default.png") ? texture : CustomResourceTools.getResourceFromSamePath(modelResource, textureString, "png"),
 				true, flipTextureV

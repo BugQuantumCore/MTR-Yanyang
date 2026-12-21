@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Wavefront OBJ loader producing {@link NewOptimizedModelGroup}s grouped by material.
@@ -66,10 +67,20 @@ public final class ObjModelLoader extends ModelLoaderBase {
 	 *                        opposite corner
 	 */
 	public void loadModel(String objString, Function<String, String> mtlResolver, Function<String, ResourceLocation> textureResolver, boolean splitModel, boolean flipTextureV) {
+		loadModel(() -> objString, mtlResolver, textureResolver, splitModel, flipTextureV);
+	}
+
+	/**
+	 * Deferred-source variant: the OBJ text (usually a zip entry read through the
+	 * resource provider) is fetched on the worker thread, keeping the render thread free
+	 * of synchronous file/zip decompression during a resource reload.
+	 */
+	public void loadModel(Supplier<String> objSupplier, Function<String, String> mtlResolver, Function<String, ResourceLocation> textureResolver, boolean splitModel, boolean flipTextureV) {
 		if (canLoadModel()) {
 			parseStarted();
 			MainRenderer.WORKER_THREAD.worker.submit(() -> {
 				try {
+					final String objString = objSupplier.get();
 					// Native Vulkan pipeline: when active, the C++ side parses the
 					// document straight out of the exchange region (Java writes the
 					// OBJ/MTL text into shared memory; the mesh never crosses back).

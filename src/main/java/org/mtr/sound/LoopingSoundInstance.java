@@ -15,6 +15,7 @@ import org.mtr.MTR;
 public class LoopingSoundInstance extends AbstractSoundInstance implements TickableSoundInstance {
 
 	private static final int MAX_DISTANCE = 32;
+	private volatile boolean stopped;
 
 	public LoopingSoundInstance(String soundId) {
 		super(SoundEvent.createVariableRangeEvent(ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, soundId)), SoundSource.BLOCKS, new SingleThreadedRandomSource(0));
@@ -23,11 +24,19 @@ public class LoopingSoundInstance extends AbstractSoundInstance implements Ticka
 
 	@Override
 	public boolean isStopped() {
-		return false;
+		return stopped;
 	}
 
 	@Override
 	public void tick() {
+		final LocalPlayer clientPlayerEntity = Minecraft.getInstance().player;
+		if (clientPlayerEntity == null) {
+			stopped = true;
+			return;
+		}
+		if (y == Integer.MAX_VALUE || clientPlayerEntity.blockPosition().distManhattan(BlockPos.containing(x, y, z)) > MAX_DISTANCE * 2) {
+			stopped = true;
+		}
 	}
 
 	public void setPos(BlockPos blockPos, boolean isRemoved) {
@@ -37,9 +46,11 @@ public class LoopingSoundInstance extends AbstractSoundInstance implements Ticka
 				y = Integer.MAX_VALUE;
 				z = 0;
 			}
+			stopped = true;
 		} else {
 			final LocalPlayer clientPlayerEntity = Minecraft.getInstance().player;
 			if (clientPlayerEntity == null) {
+				stopped = true;
 				return;
 			}
 
@@ -57,6 +68,7 @@ public class LoopingSoundInstance extends AbstractSoundInstance implements Ticka
 
 				final SoundManager soundManager = Minecraft.getInstance().getSoundManager();
 				if (!soundManager.isActive(this)) {
+					stopped = false;
 					soundManager.play(this);
 				}
 			}

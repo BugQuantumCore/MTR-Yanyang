@@ -35,7 +35,14 @@ export class AccordionComponent<T> {
 		}
 	}
 
+	private hasValidEditingIndex() {
+		return this.editingIndex >= 0 && this.editingIndex < this.list.length;
+	}
+
 	move(movePositions: number) {
+		if (!this.hasValidEditingIndex()) {
+			return;
+		}
 		const newPosition = movePositions < -1 ? 0 : movePositions > 1 ? this.list.length - 1 : Math.max(0, Math.min(this.list.length - 1, this.editingIndex + movePositions));
 		if (this.editingIndex != newPosition) {
 			const dataToMove = this.list[this.editingIndex];
@@ -47,12 +54,18 @@ export class AccordionComponent<T> {
 	}
 
 	duplicate() {
+		if (!this.hasValidEditingIndex()) {
+			return;
+		}
 		const dataCopy: T = JSON.parse(JSON.stringify(this.list[this.editingIndex]));
 		this.list.splice(this.editingIndex + 1, 0, dataCopy);
 		this.changed.emit();
 	}
 
 	delete() {
+		if (!this.hasValidEditingIndex()) {
+			return;
+		}
 		this.list.splice(this.editingIndex, 1);
 		this.editAtIndex(-1);
 		this.changed.emit();

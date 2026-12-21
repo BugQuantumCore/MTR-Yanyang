@@ -2,11 +2,11 @@
 //
 // wrobj.hpp — public C++ API of the native OBJ model pipeline.
 //
-// This header is the contract between the native library and its hosts. The JNI
-// bridge (native/jni/wrobj_jni.cpp) is one host; the equivalence harness
-// (native/tests/) is another. Keeping the pipeline reachable without a JVM is
-// deliberate: it is what makes byte-exact verification against the Java reference
-// possible in CI and during development.
+// This header is the contract between the native library and its hosts. The
+// Java side reaches it through the C ABI and Panama FFM; the equivalence harness
+// (native/tests/) calls it directly. Keeping the pipeline reachable without a JVM
+// is deliberate: it is what makes byte-exact verification against the Java
+// reference possible in CI and during development.
 //
 // ---------------------------------------------------------------------------
 // What replaces what
@@ -351,8 +351,8 @@ WrObjResult* wr_obj_builder_build(WrObjBuilder* builder);
 
 void wr_obj_result_free(WrObjResult* result);
 
-/// ABI guard. The JNI bridge refuses to load a native library whose value does
-/// not match the Java side's expectation.
+/// ABI guard. The host refuses to use a native library whose value does not
+/// match the Java side's expectation.
 int32_t wr_obj_abi_version(void);
 
 /// Human-readable library version, for logs.

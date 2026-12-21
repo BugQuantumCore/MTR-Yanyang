@@ -16,6 +16,7 @@ public class RailActionModule {
 
 	private final ServerLevel serverWorld;
 	private final ObjectArrayList<RailAction> railActions = new ObjectArrayList<>();
+	private boolean dirty;
 
 	public RailActionModule(ServerLevel serverWorld) {
 		this.serverWorld = serverWorld;
@@ -24,28 +25,34 @@ public class RailActionModule {
 	public void tick() {
 		if (!railActions.isEmpty() && railActions.getFirst().build()) {
 			railActions.removeFirst();
+			dirty = true;
+		}
+		// Coalesce any number of action additions/removals in one tick into one broadcast
+		// of the full list instead of re-serialising and sending it per mutation.
+		if (dirty) {
+			dirty = false;
 			broadcastUpdate();
 		}
 	}
 
 	public void markRailForBridge(Rail rail, ServerPlayer serverPlayerEntity, int radius, BlockState blockState) {
 		railActions.add(new RailAction(serverWorld, serverPlayerEntity, RailActionType.BRIDGE, rail, radius, 0, blockState));
-		broadcastUpdate();
+		dirty = true;
 	}
 
 	public void markRailForTunnel(Rail rail, ServerPlayer serverPlayerEntity, int radius, int height) {
 		railActions.add(new RailAction(serverWorld, serverPlayerEntity, RailActionType.TUNNEL, rail, radius, height, null));
-		broadcastUpdate();
+		dirty = true;
 	}
 
 	public void markRailForTunnelWall(Rail rail, ServerPlayer serverPlayerEntity, int radius, int height, BlockState blockState) {
 		railActions.add(new RailAction(serverWorld, serverPlayerEntity, RailActionType.TUNNEL_WALL, rail, radius + 1, height + 1, blockState));
-		broadcastUpdate();
+		dirty = true;
 	}
 
 	public void removeRailAction(long id) {
 		railActions.removeIf(railAction -> railAction.id == id);
-		broadcastUpdate();
+		dirty = true;
 	}
 
 	private void broadcastUpdate() {

@@ -25,6 +25,12 @@
 	</div>
 } @else {
 	<div class="outer wrapper">
+		@if (errorMessage()) {
+			<div class="column gap-small center" role="alert">
+				<div>{{ errorMessage() }}</div>
+				<button mat-button (click)="clearError()">关闭</button>
+			</div>
+		}
 		<mat-stepper class="wrapper" #stepper linear>
 			<mat-step class="wrapper" label="准备" [completed]="hasData()">
 				<ng-template class="wrapper" matStepContent>

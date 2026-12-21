@@ -73,7 +73,9 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 
 		switch (httpServletRequest.getPathInfo()) {
 			case "/zip":
-				reset();
+				// uploadZip validates the archive first and only resets the current session
+				// once a valid creator pack has been parsed, so an invalid zip no longer
+				// wipes unsaved progress and backups.
 				uploadZip(httpServletRequest, httpServletResponse, asyncContext);
 				break;
 			case "/resources":
@@ -121,7 +123,7 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 				MTR.LOGGER.info("Processing {} uploaded from the Resource Pack Creator", part.getSubmittedFileName());
 				JsonObject customResourcesObject = null;
 				final Object2ObjectAVLTreeMap<String, String> jsonCache = new Object2ObjectAVLTreeMap<>();
-				final ObjectArrayList<Runnable> resourceUploadTasks = new ObjectArrayList<>();
+				final ObjectArrayList<PendingResource> pendingResources = new ObjectArrayList<>();
 				String lastNameRead = "";
 
 				try (final ZipInputStream zipInputStream = new ZipInputStream(part.getInputStream())) {
@@ -141,7 +143,7 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 						if (name.equals(String.format("%s:%s.json", MTR.MOD_ID, CustomResourceLoader.CUSTOM_RESOURCES_ID))) {
 							customResourcesObject = Utilities.parseJson(content);
 						} else if (name.endsWith(".png") || name.endsWith(".bbmodel") || name.endsWith(".obj") || name.endsWith(".mtl")) {
-							resourceUploadTasks.add(() -> uploadResource(name, bytes, content));
+							pendingResources.add(new PendingResource(name, bytes, content));
 						} else if (name.endsWith(".json")) {
 							jsonCache.put(name, content);
 						}
@@ -159,13 +161,15 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 					break;
 				}
 
+				// Archive is valid: replace the current session now (not before validation).
+				reset();
 				final JsonObject newCustomResourcesObject = customResourcesObject;
 				final Minecraft minecraftClient = Minecraft.getInstance();
 				minecraftClient.execute(() -> UMinecraft.setCurrentScreenObj(new ReloadCustomResourcesScreen(() -> {
 					final ObjectArrayList<VehicleResourceWrapper> vehicles = new ObjectArrayList<>();
 					CustomResourcesConverter.convert(newCustomResourcesObject, identifier -> jsonCache.getOrDefault(identifier.toString(), ResourceManagerHelper.readResource(identifier))).iterateVehicles(vehicleResource -> vehicles.add(vehicleResource.toVehicleResourceWrapper()));
 					resourceWrapper = new ResourceWrapper(vehicles, new ObjectArrayList<>(), new ObjectArrayList<>(), CustomResourceLoader.getMinecraftModelResources(), CustomResourceLoader.getTextureResources());
-					resourceUploadTasks.forEach(Runnable::run);
+					pendingResources.forEach(resource -> uploadResource(resource.name(), resource.bytes(), resource.content()));
 					returnStandardResponse(httpServletResponse, asyncContext, "");
 				})));
 				return;
@@ -290,6 +294,9 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 		} else {
 			return "";
 		}
+	}
+
+	private record PendingResource(String name, byte[] bytes, String content) {
 	}
 
 	@FunctionalInterface

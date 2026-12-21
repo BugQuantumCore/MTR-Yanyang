@@ -42,11 +42,12 @@ import java.util.stream.Stream;
  * live device in the transition frame after Beryl hands the frame back
  * crashes at the driver level with no recoverable report.</p>
  *
- * <p>The communication transport follows the "Java 与 C++ 通信方式" setting:
- * shared memory by default, Panama FFM on JDK 22+. {@link #isJdk22()} drives
- * every fallback decision, and a failed boot is latched for the whole client
- * session so {@code MainRenderer.render}'s per-frame {@link #initialise()}
- * call can never turn into a re-extract/re-load/re-map spiral.</p>
+ * <p>Java/native control calls use Panama FFM exclusively (no JNI), with all
+ * payloads travelling through the shared-memory region. The FFM API is final
+ * only on JDK 22+, so {@link #isJdk22()} gates the native recorder: older JVMs
+ * keep the Java renderer. A failed boot is latched for the whole client session
+ * so {@code MainRenderer.render}'s per-frame {@link #initialise()} call can
+ * never turn into a re-extract/re-load/re-map spiral.</p>
  *
  * <p>Lifecycle: one boot per session; resource reloads free the native
  * models but keep the exchange alive ({@link #freeAllModelsForReload}); a
@@ -90,6 +91,13 @@ public final class NativeRuntime {
          * only at teardown.
          */
         private static volatile @Nullable Object ffmArena;
+        /**
+         * Extracted once per process and reused across disconnect/reconnect cycles. Loading a
+         * fresh copy into a new temp directory on every boot left one loaded library image
+         * (and, on Windows, one unlocked temp copy that could not be deleted) per reconnect.
+         */
+        @Nullable
+        private static Path extractedNativesDirectory;
 
         private final WrxRegion region;
         private final VulkanHostAccess host;
@@ -145,10 +153,17 @@ public final class NativeRuntime {
                 // Hoisted out of the try so the catch-all below can unmap the
                 // region on every failure path between creation and publication.
                 WrxRegion region = null;
+                boolean libraryLoaded = false;
+                MethodHandle failureShutdown = null;
                 try {
                         // 1. the graphics API must be Vulkan — auto-detected through VulkanMod
                         if (!VULKAN_MOD_LOADED) {
                                 return; // silently: GL is the normal path, nothing to latch
+                        }
+                        if (!isJdk22()) {
+                                bootAttempted = true;
+                                MTR.LOGGER.info("[wrvk] Panama FFM requires JDK 22+; the native Vulkan recorder requires FFM (JNI is not used), so the Java renderer stays active on this JVM");
+                                return;
                         }
 
                         // Beryl replaces every entity-family vanilla shader with its own
@@ -207,54 +222,40 @@ public final class NativeRuntime {
                                 return; // already logged
                         }
 
-                        // 2. transport from the setting, with the JDK-22 rule applied
-                        // Command buffers are externally synchronized Vulkan objects. A
-                        // timed poller acknowledgement cannot prove recording has stopped,
-                        // so every frame executes synchronously on the render thread:
-                        // JNI on JDK 21/shared memory, FFM when selected on JDK 22+.
-                        final boolean wantsFfm = Config.getClient().getNativeCommMethod() == org.mtr.config.NativeCommMethod.PANAMA_FFM;
-                        final boolean useFfm = wantsFfm && isJdk22();
-                        if (wantsFfm && !isJdk22()) {
-                                MTR.LOGGER.info("[wrvk] Panama FFM needs JDK 22+; using shared-memory builds and render-thread JNI submission");
-                        }
+                        // 2. transport: Panama FFM only. Command buffers are externally
+                        // synchronized Vulkan objects, so frame recording must execute
+                        // synchronously on the render thread. The project's Java/native
+                        // boundary rule allows only shared memory or FFM — never JNI — and
+                        // FFM is final only on JDK 22+, so older JVMs keep the Java renderer.
+                        // (The shared-memory build queue still carries the payload through
+                        // the mapped region; FFM only replaces the control entry points.)
+                        final boolean useFfm = true;
 
-                        // 3. extract the library, create the region files and the
-                        //    wrx.conf sidecar the native constructor boot reads
+                        // 3. extract the library (once per process), create the region files
+                        //    and the wrx.conf sidecar the native boot reads
                         final Path nativesDirectory = extractNatives();
                         final Path regionDirectory = nativesDirectory.resolve("region");
-                        region = WrxRegion.create(regionDirectory, nativesDirectory, useFfm,
+                        region = WrxRegion.create(regionDirectory, nativesDirectory, true,
                                         64L << 20, 8L << 20,
                                         8L + WrxRegion.FRAME_ITEMS_OFFSET + (long) WrxRegion.FRAME_MAX_ITEMS * WrxRegion.FRAME_ITEM_BYTES);
 
-                        // 4. load the library — the constructor boot (shm) or
-                        //    wr_boot (ffm) takes it from here
+                        // 4. load the library and resolve the FFM entry points. wr_boot is
+                        //    called explicitly on every session boot, so a reconnect after
+                        //    wr_shutdown re-initialises the native server on the same library.
                         System.load(nativesDirectory.resolve(libraryName()).toAbsolutePath().toString());
-                        @Nullable MethodHandle submitBuilds = null;
-                        @Nullable MethodHandle submitFrame = null;
-                        @Nullable MethodHandle nativeShutdown = null;
-                        if (useFfm) {
-                                sharedFfmArena(); // created once; closes at teardown
-                                submitFrame = downcall(nativesDirectory, "wr_submit_frame", int.class);
-                                nativeShutdown = downcall(nativesDirectory, "wr_shutdown", int.class);
-                                final MethodHandle boot = downcall(nativesDirectory, "wr_boot", int.class, Class.forName("java.lang.foreign.MemorySegment"));
-                                final Object configSegment = utf8Segment(ffmArena, nativesDirectory.resolve("wrx.conf").toAbsolutePath().toString());
-                                final int bootResult = (Integer) boot.invoke(configSegment);
-                                if (bootResult != 0) {
-                                        throw new IllegalStateException("wr_boot failed with " + bootResult);
-                                }
-                                submitBuilds = downcall(nativesDirectory, "wr_submit_builds", int.class);
-                        } else {
-                                // the POSIX constructor boot / DllMain boot found
-                                // wrx.conf next to the library and started the poller
-                                final long deadline = System.currentTimeMillis() + 3000;
-                                while (region.nativeHeartbeat() == 0 && System.currentTimeMillis() < deadline) {
-                                        Thread.sleep(10);
-                                }
-                                if (region.nativeHeartbeat() == 0) {
-                                        throw new IllegalStateException("The native build poller did not start within 3s");
-                                }
+                        libraryLoaded = true;
+                        sharedFfmArena(); // created once; closes at teardown
+                        final MethodHandle submitFrame = downcall(nativesDirectory, "wr_submit_frame", int.class);
+                        final MethodHandle nativeShutdown = downcall(nativesDirectory, "wr_shutdown", int.class);
+                        failureShutdown = nativeShutdown;
+                        final MethodHandle boot = downcall(nativesDirectory, "wr_boot", int.class, Class.forName("java.lang.foreign.MemorySegment"));
+                        final Object configSegment = utf8Segment(ffmArena, nativesDirectory.resolve("wrx.conf").toAbsolutePath().toString());
+                        final int bootResult = (Integer) boot.invoke(configSegment);
+                        if (bootResult != 0) {
+                                throw new IllegalStateException("wr_boot failed with " + bootResult);
                         }
-                        final NativeRuntime runtime = new NativeRuntime(region, host, !useFfm, submitBuilds, submitFrame, nativeShutdown, nativesDirectory);
+                        final MethodHandle submitBuilds = downcall(nativesDirectory, "wr_submit_builds", int.class);
+                        final NativeRuntime runtime = new NativeRuntime(region, host, false, submitBuilds, submitFrame, nativeShutdown, nativesDirectory);
 
                         // 5. shaders, then the Vulkan handles; both travel as
                         //    build messages so they are processed before any model
@@ -276,8 +277,7 @@ public final class NativeRuntime {
                         }
 
                         instance = runtime;
-                        MTR.LOGGER.info("[wrvk] native Vulkan OBJ pipeline active ({} transport)",
-                                        useFfm ? "Panama FFM" : "shared memory");
+                        MTR.LOGGER.info("[wrvk] native Vulkan OBJ pipeline active (Panama FFM control + shared-memory payload)");
                 } catch (Throwable throwable) {
                         MTR.LOGGER.error("[wrvk] native pipeline initialisation failed; the Java renderer stays active", throwable);
                         instance = null;
@@ -290,11 +290,18 @@ public final class NativeRuntime {
                         // mask the original exception above.
                         if (region != null) {
                                 try {
-                                        // The bridge joins the poller even if boot failed after
-                                        // mapping. A queue ack alone does not mean it exited.
-                                        shutdownNative();
+                                        // The library constructor (POSIX/DllMain) may already have
+                                        // booted the native server; ask it to shut down through FFM
+                                        // before unmapping the region. Guarded: a library-load
+                                        // failure never started native work.
+                                        if (libraryLoaded) {
+                                                if (failureShutdown != null) {
+                                                        failureShutdown.invoke();
+                                                } else if (extractedNativesDirectory != null) {
+                                                        downcall(extractedNativesDirectory, "wr_shutdown", int.class).invoke();
+                                                }
+                                        }
                                 } catch (Throwable ignored) {
-                                        // A library-load failure never started native work.
                                 }
                                 try {
                                         region.close();
@@ -489,9 +496,13 @@ public final class NativeRuntime {
          * Extract {@code native/<platform>/<library>} from the mod jar into a
          * temp directory, under exactly the name {@link System#load} expects.
          */
-        private static Path extractNatives() throws IOException {
+        private static synchronized Path extractNatives() throws IOException {
                 final String platform = detectPlatform();
                 final String libraryName = libraryName();
+                final Path cached = extractedNativesDirectory;
+                if (cached != null && Files.isRegularFile(cached.resolve(libraryName))) {
+                        return cached;
+                }
                 final Path directory = Files.createTempDirectory("mtr-native-vulkan-" + platform + "-");
                 directory.toFile().deleteOnExit();
                 final String resourcePath = "/native/" + platform + "/" + libraryName;
@@ -501,6 +512,7 @@ public final class NativeRuntime {
                         }
                         Files.copy(stream, directory.resolve(libraryName));
                 }
+                extractedNativesDirectory = directory;
                 return directory;
         }
 
@@ -745,7 +757,12 @@ public final class NativeRuntime {
                         // The poller is forbidden from reading frames by
                         // FLAG_RENDER_THREAD_FRAMES. This call must complete before
                         // Minecraft records another command into the same buffer.
-                        final int result = submitFrame == null ? submitFrameNative() : (Integer) submitFrame.invoke();
+                        if (submitFrame == null) {
+                                MTR.LOGGER.error("[wrvk] FFM submit_frame handle is missing");
+                                disable();
+                                return;
+                        }
+                        final int result = (Integer) submitFrame.invoke();
                         if (result != 1) {
                                 MTR.LOGGER.error("[wrvk] render-thread frame submission failed with {}", result);
                                 disable();
@@ -793,7 +810,7 @@ public final class NativeRuntime {
          * is between drains) or by the render thread at the start of the next
          * frame — never from a worker thread that might be mid-queue.
          */
-        static void disable() {
+        public static void disable() {
                 // Park the runtime for the deferred teardown BEFORE dropping the
                 // instance — the previous flow nulled instance first, so
                 // tickTeardown's read always saw null and the teardown never ran.
@@ -879,8 +896,6 @@ public final class NativeRuntime {
                 try {
                         if (nativeShutdown != null) {
                                 nativeShutdown.invoke();
-                        } else {
-                                shutdownNative();
                         }
                 } catch (Throwable throwable) {
                         MTR.LOGGER.error("[wrvk] native shutdown signalling failed", throwable);
@@ -891,23 +906,13 @@ public final class NativeRuntime {
                         MTR.LOGGER.error("[wrvk] region close failed during shutdown", throwable);
                 }
                 closeFfmArena();
-                deleteRecursively(nativesDirectory);
-        }
-
-        /** Minimal synchronous bridge; keeps the native renderer available on JDK 21. */
-        private static native int submitFrameNative();
-
-        /** Joins the build poller before Java unmaps the exchange region. */
-        private static native int shutdownNative();
-
-        private static void deleteRecursively(Path directory) {
-                // best effort only — on Windows the loaded library keeps its
-                // file locked until the process exits, and the OS temp cleaner
-                // covers the rest
-                try (final Stream<Path> stream = Files.walk(directory)) {
+                // The extracted library directory is kept for the process lifetime: a loaded
+                // shared library cannot be unmapped from Java, and deleting it would force a
+                // fresh copy on every reconnect. Only the region directory is disposable.
+                try (final Stream<Path> stream = Files.walk(nativesDirectory.resolve("region"))) {
                         stream.sorted(Comparator.reverseOrder()).forEach(path -> {
                                 try {
-                                        Files.delete(path);
+                                        Files.deleteIfExists(path);
                                 } catch (IOException ignored) {
                                 }
                         });

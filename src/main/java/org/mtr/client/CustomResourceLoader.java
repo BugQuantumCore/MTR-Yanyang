@@ -237,7 +237,9 @@ public class CustomResourceLoader {
                 // first-encounter lag spike we are trying to remove. The 60 second cap is a
                 // safety net for pathological packs; in normal use parsing completes in well
                 // under one second after the synchronous registration loop above finishes.
-                if (!ModelLoaderBase.awaitParsing(60_000L)) {
+                // Bounded wait: a pathological/huge model previously froze the render thread for
+                // up to 60 seconds. Models still parsing are built on demand after the reload.
+                if (!ModelLoaderBase.awaitParsing(10_000L)) {
                         MTR.LOGGER.warn("Timed out waiting for async model parsing to finish; preload may incur extra lag");
                 }
 
@@ -339,7 +341,29 @@ public class CustomResourceLoader {
                                         removedVehicles.add(vehicleResource);
                                 }
                         });
-                        vehicleIdsToRemove.forEach(checkVehicleId -> VEHICLES_CACHE.get(transportMode).remove(checkVehicleId));
+                        // Restore the resource-pack vehicle that a creator preview with the same
+                        // id shadowed in the cache. The base entry was never removed from VEHICLES,
+                        // so without this it disappeared from getVehicleById (trains vanished /
+                        // could not be referenced) until the next full reload.
+                        for (final String removedId : vehicleIdsToRemove) {
+                                final ObjectBooleanImmutablePair<VehicleResource> cached = VEHICLES_CACHE.get(transportMode).get(removedId);
+                                VehicleResource baseResource = null;
+                                if (cached != null && !cached.rightBoolean()) {
+                                        baseResource = cached.left();
+                                } else {
+                                        for (final VehicleResource candidate : VEHICLES.get(transportMode)) {
+                                                if (candidate.getId().equals(removedId)) {
+                                                        baseResource = candidate;
+                                                        break;
+                                                }
+                                        }
+                                }
+                                if (baseResource != null) {
+                                        VEHICLES_CACHE.get(transportMode).put(removedId, new ObjectBooleanImmutablePair<>(baseResource, false));
+                                } else {
+                                        VEHICLES_CACHE.get(transportMode).remove(removedId);
+                                }
+                        }
                 }
                 // Every editor update replaces the preview vehicles; their built models (GL
                 // buffers, native meshes) must go with them, or each refresh re-uploads the whole
@@ -448,9 +472,26 @@ public class CustomResourceLoader {
         }
 
         private static void registerVehicle(VehicleResource vehicleResource, boolean fromResourcePackCreator) {
-                VEHICLES.get(vehicleResource.getTransportMode()).add(vehicleResource);
-                VEHICLES_CACHE.get(vehicleResource.getTransportMode()).put(vehicleResource.getId(), new ObjectBooleanImmutablePair<>(vehicleResource, fromResourcePackCreator));
-                vehicleResource.collectTags(VEHICLES_TAGS.get(vehicleResource.getTransportMode()));
+                final TransportMode transportMode = vehicleResource.getTransportMode();
+                if (fromResourcePackCreator) {
+                        // A repeated preview registration with the same id must replace the old
+                        // preview in VEHICLES instead of stacking duplicates; a resource-pack
+                        // vehicle with that id stays in VEHICLES untouched and is restored into
+                        // the lookup cache by clearCustomVehicles.
+                        final ObjectBooleanImmutablePair<VehicleResource> existing = VEHICLES_CACHE.get(transportMode).get(vehicleResource.getId());
+                        if (existing != null && existing.rightBoolean() && existing.left() != vehicleResource) {
+                                final VehicleResource previous = existing.left();
+                                VEHICLES.get(transportMode).remove(previous);
+                                VEHICLES_TAGS.get(transportMode).remove(vehicleResource.getId());
+                                final ObjectArrayList<VehicleResource> removed = ObjectArrayList.of(previous);
+                                if (Minecraft.getInstance() != null) {
+                                        Minecraft.getInstance().execute(() -> removed.forEach(VehicleResource::releaseBuiltModels));
+                                }
+                        }
+                }
+                VEHICLES.get(transportMode).add(vehicleResource);
+                VEHICLES_CACHE.get(transportMode).put(vehicleResource.getId(), new ObjectBooleanImmutablePair<>(vehicleResource, fromResourcePackCreator));
+                vehicleResource.collectTags(VEHICLES_TAGS.get(transportMode));
                 if (!fromResourcePackCreator) {
                         vehicleResource.writeMinecraftResource(MINECRAFT_MODEL_RESOURCES, MINECRAFT_TEXTURE_RESOURCES);
                 }

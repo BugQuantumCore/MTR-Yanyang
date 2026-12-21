@@ -118,7 +118,7 @@ public class RenderPassengers {
 						area = minecraftClientData.landmarkIdMap.get(passenger.getEndLandmarkId());
 					}
 
-					if (area != null) {
+					if (area != null && isSimpleAreaNearCamera(area)) {
 						render(passenger, getIdlePosition(area, passengerId));
 					}
 				} else if (directions.getFirst().getRouteId() == 0) {
@@ -126,6 +126,19 @@ public class RenderPassengers {
 					final PassengerDirection direction = directions.getFirst();
 					final Platform platform1 = minecraftClientData.platformIdMap.get(direction.getStartPlatformId());
 					final Platform platform2 = minecraftClientData.platformIdMap.get(direction.getEndPlatformId());
+
+					// Cheap bounds check before the expensive idle-position ground scans:
+					// a leg whose both endpoint areas are beyond the view distance cannot
+					// produce a visible passenger.
+					final Home walkHome = minecraftClientData.homeIdMap.get(passenger.getHomeId());
+					final Landmark walkLandmark = minecraftClientData.landmarkIdMap.get(passenger.getEndLandmarkId());
+					final boolean startNear = platform1 != null ? isPlatformNearCamera(platform1) : walkHome != null && isSimpleAreaNearCamera(walkHome);
+					final boolean endNear = platform2 != null ? isPlatformNearCamera(platform2)
+							: passenger.getEndLandmarkId() == 0 ? walkHome != null && isSimpleAreaNearCamera(walkHome)
+							: walkLandmark != null && isSimpleAreaNearCamera(walkLandmark);
+					if (!startNear && !endNear) {
+						return;
+					}
 
 					final PositionAndYaw positionAndYaw1;
 					if (platform1 == null) {
@@ -193,7 +206,7 @@ public class RenderPassengers {
 				} else {
 					// Vehicle leg while not yet boarded — stand at the boarding platform
 					final Platform platform1 = minecraftClientData.platformIdMap.get(directions.getFirst().getStartPlatformId());
-					if (platform1 != null) {
+					if (platform1 != null && isPlatformNearCamera(platform1)) {
 						render(passenger, getIdlePosition(platform1, passengerId));
 					}
 				}
@@ -211,6 +224,24 @@ public class RenderPassengers {
 		SMOOTHED_POSITIONS.clear();
 		GROUND_SCAN_CACHE.clear();
 		PassengerRenderCache.clear();
+	}
+
+	private static boolean isSimpleAreaNearCamera(SimpleAreaBase area) {
+		return org.mtr.tool.CullingHelper.getDistanceFromCameraToBox(
+				Math.min(area.getMinX(), area.getMaxX()) - 1, Math.min(area.getMinY(), area.getMaxY()) - 1, Math.min(area.getMinZ(), area.getMaxZ()) - 1,
+				Math.max(area.getMinX(), area.getMaxX()) + 1, Math.max(area.getMinY(), area.getMaxY()) + 3, Math.max(area.getMinZ(), area.getMaxZ()) + 1
+		) != Integer.MAX_VALUE;
+	}
+
+	private static boolean isPlatformNearCamera(Platform platform) {
+		final org.mtr.core.data.Rail rail = platform.rail;
+		if (rail == null) {
+			return org.mtr.tool.CullingHelper.getDistanceFromCamera(0, 0, 0) != Integer.MAX_VALUE;
+		}
+		return org.mtr.tool.CullingHelper.getDistanceFromCameraToBox(
+				rail.railMath.minX - 3, rail.railMath.minY - 2, rail.railMath.minZ - 3,
+				rail.railMath.maxX + 3, rail.railMath.maxY + 4, rail.railMath.maxZ + 3
+		) != Integer.MAX_VALUE;
 	}
 
 	private static PositionAndYaw getIdlePosition(SimpleAreaBase area, long passengerId) {

@@ -85,6 +85,9 @@ export class UploaderComponent {
 			this.dataService.sendPostRequest(this.endpoint, formData, undefined, () => {
 				this.fileNames = undefined;
 				this.uploaded.emit();
+			}, true, () => {
+				// Clear the local busy state on failure too, otherwise the tiles stay disabled.
+				this.fileNames = undefined;
 			});
 		};
 		input.click();

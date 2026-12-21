@@ -2,6 +2,26 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.26 (2026-12-21)
+
+基于 GLM 5.4 审查报告（主模组 27 项、TSC / 网站补充 22 项）的修复版本，TSC `tsc-1.21.x` 分支同步修复（提交 `1eb57b70`）。
+
+- **生命周期与内存滞留**（H1/M1/L1/L8）：服务端停止时清空 `MTR.main`、`sendWorldTimeUpdate`、`RAIL_ACTION_MODULES`、`WORLD_ID_LIST` 与 `Main.CLIENT_NAME_RESOLVER`；客户端断开时重置 `MinecraftClientData`、清空 `MainRenderer` 的全部待绘制队列（模型、半透明、按图层/文本队列并归还列表池）、重置 `DynamicTextureCache` 实例、清空 `PacketFetchArrivals` 回调；到站回调按 60 秒过期并在断开时整体清除；`SET_TIME` 看门狗由「一次 25 秒无响应即 `halt`」改为连续 3 次（75 秒）才停服，中间仅告警并重试，避免长存档/GC 卡顿误杀服务器。
+- **地图瓦片在主线程同步生成**（H2）：`MapTileResource` 改为增量生成，每次 `getTile` 最多推进 4 列（每列 256 个采样点），约 1 秒可见帧内完成整块 256×256 瓦片，单帧不再执行约 6.6 万次世界查询；`CachedFileResource` 增加 `isGenerationPending` / `getRegenerateDelayMillis` 支持多步生成；移除了区块加载回调里同步请求整块瓦片的调用，地图界面请求时才生成。
+- **每次 `PacketUpdateData` 刷新全部动态贴图**（H3/M9）：仅当数据包含 `stations` / `platforms` / `routes` / `simplifiedRoutes` / `sidings` 非空数组时才刷新动态贴图，车厂生成状态推送（仅 `depots`）不再作废并重排全部贴图；其余刷新以 250 ms 窗口合并；未使用贴图逐出时间由 10 秒延长到 60 秒，回看站名牌不再先显示空白。
+- **资源包创建器预览 ID 覆盖已安装车辆**（H4）：`registerVehicle` 重复注册同 ID 预览时先移除旧预览（并释放其模型）；`clearCustomVehicles` 删除预览后从 `VEHICLES` 中找回同 ID 的资源包车辆并写回 `VEHICLES_CACHE`，清空预览不会再把原车从查找表里删掉直到下次重载。
+- **分包硬上限与全局配额**（H5/M6）：`MAX_CHUNKS` 由 2048 提高到 8192（单逻辑包约 256 MiB）；接收端按连接/玩家 scope 隔离配额（每 scope 最多 32 个待重组包、256 MiB），全局上限 256 包 / 768 MiB，单个客户端无法再占满全服槽位使其他玩家数据包被丢弃。
+- **轨道烘焙脏批次全量扫描**（H6）：新增 `CELL_RAILS` 单元格→轨道索引，脏批次重建与区块加载引起的光照失效只遍历受影响 512 格区域内的轨道，不再每个脏批次/每个区块加载都扫描全部 `BAKED`；移除/替换/失效时同步维护索引。
+- **原生管线 JNI 清理与重连泄漏**（S1/H7/L7/M10）：删除 `NativeRuntime` 的 `submitFrameNative` / `shutdownNative` native 声明、`wrmain.cpp` 的 JNI 导出与 `wrctor_tests` 的 JNI 断言（测试改为断言不存在 JNI 导出）；Java 与原生边界统一只走 Panama FFM 控制调用 + 共享内存负载（JDK 22+），JDK 21 及以下直接保持 Java 渲染器并记录一次日志，不再存在 JNI 绑定缓存指向旧库的问题；原生库每进程只解压并 `System.load` 一次，重连复用同一副本并显式 `wr_boot` / `wr_shutdown`，teardown 只删除 region 文件；原生构建请求等待由 60 秒缩短到 15 秒，首次超时即 `disable()` 熔断整个原生管线；同步更新 `docs/NATIVE_VULKAN.md`、`native/README.md`、`wrx.hpp`、`wrobj.hpp`、`NativeCommMethod` 与 CMake 注释。
+- **骑行包与编辑包服务端校验**（M7/M8）：`PacketUpdateVehicleRidingEntities` 仅在玩家已处于骑行状态时接受持续更新；首次上车要求与声明的车辆坐标距离 ≤ 8 格，未骑行时拒绝下车包（保留单人/客户端正常上车流程）；`PacketUpdateData` / `PacketDeleteData` / `PacketBlockRails` / `PacketTurnOnBlockEntity` 增加服务端编辑权限校验：单人/局域网主机保持原有开放编辑，专用服务器仅创造模式或 OP（权限等级 ≥ 2）可执行；模组自身服务端转发的 `serverPlayer == null` 请求不受影响。
+- **渲染剔除与客户端性能/修复**（M2/M3/M4/M5/M11/M12/L3–L7）：`CullingHelper` 用 yaw + pitch 计算 3D 前向向量做点积，俯视/仰视时正下方车辆与乘客不再被误判在相机后方；`RenderLifts` 在遮挡查询和门/文字/模型处理前先按真实视距做 AABB 预剔除；`RenderPassengers` 在做 `getIdlePosition` 地面扫描前先按区域/站台轨道包围盒预剔除；OBJ 文本读取移入工作线程（`ObjModelLoader` 新增 `Supplier<String>` 重载），资源重载解析等待由 60 秒降到 10 秒；`PassengerSkinManager.reload` 清空 `registeredSkins`，修复 F3+T 后乘客皮肤绑定到已释放纹理的问题；`DrivingGuiRenderer` 对 `Screen#getTitle()` 可空做保护；`findDepot` 增加方块位置缓存并在数据更新/断开时清空；平铺站名牌左右长度扫描增加 1 秒缓存；`RailActionModule` 每 tick 合并广播一次；`LoopingSoundInstance` 支持停止并在重新靠近时重启。
+- **TSC 核心模拟与保存（`tsc-1.21.x` `1eb57b70`）**（S2–S8/S10–S12）：方向查询遇到无站台车站不再除以零（跳过该车站回退其他解析），CSA 在解析前快照并清空请求队列、失败不会留下半填充 `requests`，方向请求队列上限 128（满则拒绝，乘客回退重试冷却而不是永久 `Long.MAX_VALUE`）；车厂内停靠车辆不参与路线拥堵标记；截断/损坏 MessagePack 改为抛异常并在 `FileLoader` 删除文件，序列化异常向上抛出使原子写入放弃提交；车厂频率上限 3600 且每小时发车循环封顶；等车乘客只扫描当前路线所属车厂的侧线（按侧线 ID 去重），避免 O(乘客×全侧线×发车)；路径生成改为每个模拟器 tick 共享 5 ms 预算（`SidingPathFinder` 线程级 deadline）而非每侧线每方向各 5 ms；损坏车辆文件在 `Siding.initVehiclePositions` 逐车隔离、`Vehicle#initVehiclePositions` 与 `VehicleExtraData#setRoutePlatformInfo` 对越界/空路径防护；`Angle.normalizeAngle` 非有限值与无限循环、`Utilities.clampSafe` NaN、`RailMath#getMaxVerticalRadius` 零高度除零、`PathData#getRail` 回退轨道缓存、`Siding` 失败日志去重集合加锁。
+- **TSC HTTP 层加固**（S13–S17）：异步请求超时由 0 改为 30 秒（`ServletBase` / `WebServlet`）；模拟器 `queuedRuns` 上限 512，队列满返回 503 `Service Unavailable`；请求体上限 4 MB→1 MB 并增加 4 并发解析信号量，避免并发大 JSON 撑爆宿主 JVM；顶层非对象 JSON 映射为 400 而非 500；`sendResponse` 异常路径补 `asyncContext.complete()`；OBA 到站查询窗口单边由 24 小时收窄到 6 小时，`ArrivalsRequest` 单站台上限 100、总量上限 2000，OBA 到站明细最多 1000 条、引用 trip 最多 2000 条；新增 `HttpResponseStatus.TOO_MANY_REQUESTS` / `SERVICE_UNAVAILABLE`。
+- **资源包创建器与 `website/`**（S18–S22）：`ResourcePackCreatorUploadServlet` 的 `/zip` 先完整解析验证 zip 再 `reset()`，非法 zip 不再先清空整个会话（含备份文件）；`play-sound` 响应不再替换 `DataService.resourceWrapperDTO`，试听不再静默丢弃对话框内未保存编辑；`DataService` 请求带序号，乱序到达的旧响应不会覆盖新快照；错误保留当前编辑界面并显示服务器/网络错误信息（带关闭按钮），仅首次加载失败显示全页错误；上传失败时清除本地 busy 状态；`DataService` URL 改为基于 `document.baseURI` 解析 `mtr/api/creator/...`，不再固定裁掉路径 8 个字符；`update` id 与 `play-sound` soundId/value 做 URL 编码；模型选择器使用 `Object.create(null)` 字典、重名显示名追加序号、`matchData` 用 `hasOwnProperty` 防原型键（`constructor` / `__proto__`）导致选错模型或崩溃；折叠面板 `move` / `duplicate` / `delete` 校验 `editingIndex`；模型标题优先显示 `minecraftModelPropertiesResource`。
+- **未完全重构的遗留项**：S7（每 tick 实体×全客户端扫描）与 S9（立即部署的整日快进）属于更大的架构调整，本版未改动；S17 的 CORS `*` 与监听所有网卡保持原行为（仅本地/局域网使用假设）。
+
+本地完成全部修改文件的 Java 语法与 Stonecutter 1.21.1 / 1.21.4 双目标预处理校验；TSC 本地 Gradle `compileJava` 与 120 个单元测试全部通过。运行时表现（原生管线重连、权限行为、HTTP 限流、资源包创建器）未在游戏/浏览器内实测，由 CI 四目标构建与原生七平台构建验证编译与打包。
+
 ## 4.1.0-beta-2.yanyang.25 (2026-12-20)
 
 - **站名牌 / 指示牌 / PIDS / 路线图多行动态文字排版修复**：`DynamicTextureCache#getTextPixels` 在 yanyang.24 改为「逐行等比缩放」后，每行基线仍用未缩放的 `textOffset` 再乘当前行的 `scale`，不同宽度的行（例如短中文 + 长英文站名）会挤到同一高度：行距按该行比例收缩后与上一行重叠、整块文字偏向顶部。现在先对每行求出实际缩放比例并累计**缩放后的行高**，把整块文字在可用高度内垂直居中，再按行绘制；未触发宽度收缩时与原布局逐像素一致。

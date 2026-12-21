@@ -85,13 +85,16 @@ public class DynamicTextureCache implements IGui {
         private final ConcurrentLinkedQueue<Runnable> resourceRegistryQueue = new ConcurrentLinkedQueue<>();
         private volatile long resourceEpoch;
         private volatile boolean closed;
+        private boolean coalescedRefreshPending;
+        private long nextCoalescedRefreshMillis;
+        private static final long COALESCED_REFRESH_INTERVAL_MILLIS = 250;
         private long nextEvictionNanos = System.nanoTime();
         private final Object2LongArrayMap<ResourceLocation> deletedResources = new Object2LongArrayMap<>();
 
         public static DynamicTextureCache instance = new DynamicTextureCache();
 
         public static final float LINE_HEIGHT_MULTIPLIER = 1.25F;
-        private static final int COOLDOWN_TIME = 10000; // Images not requested within the last 10 seconds will be unregistered
+        private static final int COOLDOWN_TIME = 60000; // Images not requested within the last 60 seconds will be unregistered; 10s evicted signage the player had just looked away from, showing blank frames on return
         private static final ResourceLocation DEFAULT_BLACK_RESOURCE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/black.png");
         private static final ResourceLocation DEFAULT_WHITE_RESOURCE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/white.png");
         private static final ResourceLocation DEFAULT_TRANSPARENT_RESOURCE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/transparent.png");
@@ -127,6 +130,23 @@ public class DynamicTextureCache implements IGui {
         }
 
         /**
+         * Refresh driven by frequently arriving data updates. Coalesces bursts (for
+         * example many depot-generation status pushes) to at most one full refresh per
+         * {@value #COALESCED_REFRESH_INTERVAL_MILLIS} ms instead of invalidating and
+         * re-queuing every dynamic texture on every packet.
+         */
+        public synchronized void refreshCoalesced() {
+                final long now = System.currentTimeMillis();
+                if (now >= nextCoalescedRefreshMillis) {
+                        nextCoalescedRefreshMillis = now + COALESCED_REFRESH_INTERVAL_MILLIS;
+                        coalescedRefreshPending = false;
+                        refresh();
+                } else {
+                        coalescedRefreshPending = true;
+                }
+        }
+
+        /**
          * Once-per-render-frame eviction pass. Removes entries whose expiry has passed (their
          * GL textures are queued for deletion after a {@value #COOLDOWN_TIME} ms grace period)
          * and finalises the deletion of any cooled-off textures from the previous tick.
@@ -134,6 +154,9 @@ public class DynamicTextureCache implements IGui {
          * <p>Uploads are bounded per frame; expiry scans run at most four times per second.</p>
          */
         public void tick() {
+                if (coalescedRefreshPending && System.currentTimeMillis() >= nextCoalescedRefreshMillis) {
+                        refreshCoalesced();
+                }
                 for (int i = 0; i < MAX_UPLOADS_PER_FRAME; i++) {
                         final Runnable registration = resourceRegistryQueue.poll();
                         if (registration == null) {

@@ -163,14 +163,12 @@ if(NOT MSVC)
 
     # -fvisibility=hidden: nothing that System.load's SymbolLookup needs is a
     #   C++ symbol. The wr_* entry points are #[no_mangle] pub extern "C" in
-    #   the Rust core (the flag does not reach rustc), the two JNI entry points
-    #   in wrmain.cpp carry visibility("default") explicitly (and the JNI
-    #   lookup in tests/wrctor_tests.cpp resolves exactly those plus wr_*),
-    #   and everything else (wr_obj_*, wrcore_*, wrmain_*) is only ever linked
-    #   inside this shared object — the Rust objects reference wrcore_*/wrmain_*
-    #   at static link time, which hidden visibility does not affect. Hiding
-    #   the rest shrinks the dynamic symbol table and lets the compiler treat
-    #   the header classes as DSO-local.
+    #   the Rust core (the flag does not reach rustc); there are no JNI entry
+    #   points, and everything else (wr_obj_*, wrcore_*, wrmain_*) is only ever
+    #   linked inside this shared object — the Rust objects reference
+    #   wrcore_*/wrmain_* at static link time, which hidden visibility does not
+    #   affect. Hiding the rest shrinks the dynamic symbol table and lets the
+    #   compiler treat the header classes as DSO-local.
     option(WRVK_HIDDEN_VISIBILITY "Hide C++ symbols that are not part of the loaded ABI" ON)
     if(WRVK_HIDDEN_VISIBILITY)
         check_cxx_compiler_flag("-fvisibility=hidden" WRVK_HAS_VISIBILITY_HIDDEN)
