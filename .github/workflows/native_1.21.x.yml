@@ -50,13 +50,13 @@ on:
 #   windows-arm64   native, windows-11-arm  (MSVC ARM64)
 #   linux-x64       native, ubuntu-latest
 #   linux-arm64     native, ubuntu-24.04-arm
-#   macos-arm64     cross, macos-15-intel + macOS SDK (arm64, deployment target 15.0)
-#                   — cross-compiled on an Intel runner because the hosted arm64
-#                   macOS pool kept failing to acquire the job at all (cancelled
-#                   after 15 min with no runner, three releases in a row); the
-#                   produced dylib is the same arm64 Mach-O a native build gives.
+#   macos-arm64     cross, macos-15 + macOS SDK (arm64, deployment target 15.0)
+#                   — cross flags retained so the produced dylib stays the exact
+#                   arm64 Mach-O a native build gives; the runner label switched
+#                   from macos-15-intel after the Intel pool repeatedly failed to
+#                   acquire the job (cancelled after 15 min, four attempts).
 #   android-arm64   cross, ubuntu-latest + Android NDK (bionic, API 26)
-#   ios-arm64       cross, macos-15-intel + iOS SDK (arm64, ad-hoc signed)
+#   ios-arm64       cross, macos-15 + iOS SDK (arm64, ad-hoc signed)
 #   ipados-arm64    iPadOS shares the iphoneos platform binary with iOS —
 #                   the assemble job copies the ios-arm64 artifact; a
 #                   separate platform directory exists because the jar
@@ -102,10 +102,11 @@ jobs:
             cross: ''
             rustTargets: ''
           - name: macos-arm64
-            # Intel runner + -arch arm64: see the platform table above. The job
+            # -arch arm64 cross flags: see the platform table above. The job
             # name and artifact name are unchanged so the assemble step and the
-            # release verifier keep matching it.
-            os: macos-15-intel
+            # release verifier keep matching it. macos-15 (arm64) is used because
+            # the macos-15-intel pool failed to acquire runners.
+            os: macos-15
             platform: macos-arm64
             library: libwrvk.dylib
             cross: macos
@@ -117,9 +118,9 @@ jobs:
             cross: android
             rustTargets: aarch64-linux-android
           - name: ios-arm64
-            # Device code is cross-compiled; an Intel runner avoids competing
-            # with the native macOS ARM job for the limited ARM runner pool.
-            os: macos-15-intel
+            # Device code is cross-compiled; uses the same macos-15 (arm64) host
+            # as the macOS build after the macos-15-intel pool became unavailable.
+            os: macos-15
             platform: ios-arm64
             library: libwrvk.dylib
             cross: ios
