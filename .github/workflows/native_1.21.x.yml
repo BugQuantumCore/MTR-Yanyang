@@ -50,13 +50,13 @@ on:
 #   windows-arm64   native, windows-11-arm  (MSVC ARM64)
 #   linux-x64       native, ubuntu-latest
 #   linux-arm64     native, ubuntu-24.04-arm
-#   macos-arm64     cross, macos-26 + macOS SDK (arm64, deployment target 15.0)
+#   macos-arm64     cross, macos-26-intel + macOS SDK (arm64, deployment target 15.0)
 #                   — cross flags retained so the produced dylib stays the exact
 #                   arm64 Mach-O a native build gives. The runner label is moved
 #                   off macos-15-intel / macos-15 after both pools failed to
 #                   acquire the job (cancelled after the 15 min queue timeout).
 #   android-arm64   cross, ubuntu-latest + Android NDK (bionic, API 26)
-#   ios-arm64       cross, macos-14 + iOS SDK (arm64, ad-hoc signed)
+#   ios-arm64       cross, macos-26-intel + iOS SDK (arm64, ad-hoc signed)
 #   ipados-arm64    iPadOS shares the iphoneos platform binary with iOS —
 #                   the assemble job copies the ios-arm64 artifact; a
 #                   separate platform directory exists because the jar
@@ -106,7 +106,7 @@ jobs:
             # name and artifact name are unchanged so the assemble step and the
             # release verifier keep matching it. macos-26 is used while the
             # macos-15-intel and macos-15 pools failed to acquire runners.
-            os: macos-26
+            os: macos-26-intel
             platform: macos-arm64
             library: libwrvk.dylib
             cross: macos
@@ -120,7 +120,7 @@ jobs:
           - name: ios-arm64
             # Device code is cross-compiled; macos-14 (arm64) is used while the
             # macos-15-intel and macos-15 pools failed to acquire runners.
-            os: macos-14
+            os: macos-26-intel
             platform: ios-arm64
             library: libwrvk.dylib
             cross: ios
