@@ -1,6 +1,6 @@
 package org.mtr.packet;
 
-import net.minecraft.server.level.ServerPlayer;
+import org.jspecify.annotations.Nullable;
 import org.mtr.libraries.com.google.gson.JsonElement;
 import org.mtr.libraries.com.google.gson.JsonObject;
 
@@ -42,16 +42,25 @@ final class VehicleRidingRequestValidator {
 		}
 	}
 
-	static boolean isNearPlayer(JsonObject request, ServerPlayer player, double maxDistance) {
+	/**
+	 * Extracts the claimed {@code [sidingId, vehicleId]} pair from the request. The riding
+	 * entity coordinates in {@code ridingEntities} are relative to the vehicle interior and
+	 * must not be compared with world coordinates.
+	 */
+	@Nullable
+	static long[] getVehicleReference(JsonObject request) {
 		try {
-			final JsonObject rider = request.getAsJsonArray("ridingEntities").get(0).getAsJsonObject();
-			final double x = rider.get("x").getAsDouble();
-			final double y = rider.get("y").getAsDouble();
-			final double z = rider.get("z").getAsDouble();
-			return player.distanceToSqr(x, y, z) <= maxDistance * maxDistance;
+			return new long[]{parseLong(request.get("sidingId")), parseLong(request.get("vehicleId"))};
 		} catch (RuntimeException e) {
-			return false;
+			return null;
 		}
+	}
+
+	private static long parseLong(JsonElement value) {
+		if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+			throw new IllegalArgumentException("not a number");
+		}
+		return value.getAsBigDecimal().longValueExact();
 	}
 
 	private static boolean isFiniteCoordinate(JsonElement value) {

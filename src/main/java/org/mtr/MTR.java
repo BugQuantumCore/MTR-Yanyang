@@ -24,14 +24,19 @@ import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 import org.mtr.config.Config;
 import org.mtr.core.Main;
+import org.mtr.core.data.Lift;
 import org.mtr.core.data.Position;
+import org.mtr.core.data.Siding;
+import org.mtr.core.data.Vehicle;
 import org.mtr.core.operation.DepotOperationByName;
 import org.mtr.core.operation.SetTime;
 import org.mtr.core.serializer.SerializedDataBase;
 import org.mtr.core.servlet.OperationProcessor;
 import org.mtr.core.servlet.QueueObject;
 import org.mtr.core.servlet.Webserver;
+import org.mtr.core.simulation.Simulator;
 import org.mtr.core.tool.Utilities;
+import org.mtr.core.tool.Vector;
 import org.mtr.data.ArrivalsCacheServer;
 import org.mtr.data.RailActionModule;
 import org.mtr.data.ServerRailPaths;
@@ -57,6 +62,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -395,6 +402,107 @@ public final class MTR {
 
         public static boolean isPlayerRiding(ServerPlayer serverPlayerEntity) {
                 return RIDING_PLAYERS.containsKey(serverPlayerEntity.getUUID());
+        }
+
+        /**
+         * Server-side validation for an initial boarding request. The client packet carries
+         * coordinates relative to the claimed vehicle, so they cannot be compared with the
+         * player's world position; instead look up the vehicle (or lift) in the simulator and
+         * require the player to actually be at it. Without this check a modified client could
+         * toggle its server-side riding state (noPhysics/noGravity) from anywhere, but the old
+         * relative-vs-world comparison rejected every legitimate driver-key boarding packet,
+         * so the simulator never received the driver input and the train could not be driven
+         * manually.
+         */
+        public static boolean isPlayerNearVehicle(ServerPlayer serverPlayerEntity, long sidingId, long vehicleId, double maxDistance) {
+                final Main mainInstance = getMain();
+                if (mainInstance == null) {
+                        return false;
+                }
+                final String dimension = getWorldId(serverPlayerEntity.serverLevel());
+                for (final Simulator simulator : mainInstance.getSimulators()) {
+                        if (!dimension.equals(simulator.dimension)) {
+                                continue;
+                        }
+                        if (!Config.getServer().getUseThreadedSimulation()) {
+                                // Non-threaded simulation ticks on the server thread, so the data maps
+                                // are safe to read while handling the packet.
+                                return isNearVehicleOrLift(simulator, serverPlayerEntity, sidingId, vehicleId, maxDistance);
+                        }
+                        // Threaded simulation: hop onto the simulator thread and wait briefly for
+                        // the answer. The initial boarding packet is a one-off event, so the short
+                        // wait is not on a hot path.
+                        final boolean[] result = {false};
+                        final CountDownLatch latch = new CountDownLatch(1);
+                        simulator.run(() -> {
+                                try {
+                                        result[0] = isNearVehicleOrLift(simulator, serverPlayerEntity, sidingId, vehicleId, maxDistance);
+                                } finally {
+                                        latch.countDown();
+                                }
+                        });
+                        try {
+                                return latch.await(250, TimeUnit.MILLISECONDS) && result[0];
+                        } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                return false;
+                        }
+                }
+                return false;
+        }
+
+        private static boolean isNearVehicleOrLift(Simulator simulator, ServerPlayer serverPlayerEntity, long sidingId, long vehicleId, double maxDistance) {
+                Siding siding = simulator.sidingIdMap.get(sidingId);
+                Vehicle vehicle = siding == null ? null : siding.getVehicleById(vehicleId);
+                if (vehicle == null) {
+                        for (final Siding candidateSiding : simulator.sidings) {
+                                final Vehicle candidateVehicle = candidateSiding.getVehicleById(vehicleId);
+                                if (candidateVehicle != null) {
+                                        vehicle = candidateVehicle;
+                                        break;
+                                }
+                        }
+                }
+                if (vehicle != null) {
+                        final Vehicle.PositionAndTiltAngle head = vehicle.getHeadPositionAndTiltAngle();
+                        if (head == null) {
+                                return false;
+                        }
+                        final Vector position = head.position();
+                        final double dx = serverPlayerEntity.getX() - position.x();
+                        final double dy = serverPlayerEntity.getY() - position.y();
+                        final double dz = serverPlayerEntity.getZ() - position.z();
+                        final double nearDistance = maxDistance * maxDistance;
+                        if (dx * dx + dy * dy + dz * dz <= nearDistance) {
+                                return true;
+                        }
+                        // Boarding anywhere along a long train is legitimate: the player may be at
+                        // the rear car while the head is totalVehicleLength away along the path.
+                        final double allowed = maxDistance + Math.max(0, vehicle.vehicleExtraData.getTotalVehicleLength());
+                        return dx * dx + dy * dy + dz * dz <= allowed * allowed;
+                }
+                // Lift riding uses the same packet with sidingId 0; accept when the player is in
+                // the same dimension and near one of the lift's floor positions (the lift may be
+                // mid-shaft between two floors).
+                final Lift lift = simulator.liftIdMap.get(vehicleId);
+                if (lift == null) {
+                        return false;
+                }
+                final boolean[] nearLift = {false};
+                final double allowed = maxDistance + 128;
+                final double allowedSquared = allowed * allowed;
+                lift.iterateFloors(liftFloor -> {
+                        if (!nearLift[0]) {
+                                final Position floorPosition = liftFloor.getPosition();
+                                final double dx = serverPlayerEntity.getX() - floorPosition.getX();
+                                final double dy = serverPlayerEntity.getY() - floorPosition.getY();
+                                final double dz = serverPlayerEntity.getZ() - floorPosition.getZ();
+                                if (dx * dx + dy * dy + dz * dz <= allowedSquared) {
+                                        nearLift[0] = true;
+                                }
+                        }
+                });
+                return nearLift[0];
         }
 
         public static void updateRidingEntity(ServerPlayer serverPlayerEntity, boolean dismount) {
