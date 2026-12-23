@@ -1,8 +1,8 @@
 {
-  "run_id": "50777585022",
-  "source_sha": "d25e7095e0da1de8d92e52e98c085b037ab154f0",
-  "tag": "4.1.0-beta-2.yanyang.26",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.26 — 审查问题修复：内存/加载性能、原生无 JNI、服务端校验、TSC 与资源包创建器",
+  "run_id": "51320540816",
+  "source_sha": "78820bdc756a06f0751bda2c951726625a343a41",
+  "tag": "4.1.0-beta-2.yanyang.27",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.27 — 渲染复审修复：黑轨/光照、站名牌对比度、出站口排版、延迟预加载与烘焙扫描",
   "notes_file": "notes.md",
   "prerelease": false
 }
