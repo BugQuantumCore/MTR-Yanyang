@@ -14,6 +14,7 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
+import org.mtr.MTR;
 import org.mtr.client.CustomResourceLoader;
 import org.mtr.client.IDrawing;
 import org.mtr.client.MinecraftClientData;
@@ -27,6 +28,7 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import org.mtr.model.NewOptimizedModel;
@@ -116,6 +118,17 @@ public final class BakedRailRenderer implements IGui {
         private static final int MAX_DIRTY_REBUILDS_PER_FRAME = 8;
         private static final int STALE_FRAMES = 600;
         private static final long CAP_BACKOFF_FRAMES = 120;
+        /**
+         * Stale-rail, unbakeable-rail and empty-batch sweeps used to scan every collection
+         * every frame (milliseconds per frame at tens of thousands of rails). They only need
+         * to run periodically; dirty rebuilds and draws are driven by explicit sets instead.
+         */
+        private static final int SWEEP_INTERVAL_FRAMES = 60;
+        /**
+         * Staggered light refresh only needs to look for expired rails a few times per second;
+         * the per-frame budget still bounds the actual re-walk.
+         */
+        private static final int LIGHT_SWEEP_INTERVAL_FRAMES = 20;
         private static final double LIGHT_REFERENCE_OFFSET = 0.1;
         /**
          * Light propagates 15 blocks, so a chunk loading can change the baked light of
@@ -139,6 +152,12 @@ public final class BakedRailRenderer implements IGui {
         private static final ReferenceOpenHashSet<Rail> UNBAKEABLE = new ReferenceOpenHashSet<>();
         private static final Object2ObjectOpenHashMap<BatchKey, Batch> BATCHES = new Object2ObjectOpenHashMap<>();
         private static final ObjectArrayList<Batch> READY_BATCHES = new ObjectArrayList<>();
+        /** Batches whose recorded geometry was invalidated and need one rebuild. */
+        private static final ObjectOpenHashSet<Batch> DIRTY_BATCHES = new ObjectOpenHashSet<>();
+        /** Batches that have at least one visible rail this frame; drawn without scanning all batches. */
+        private static final ObjectArrayList<Batch> VISIBLE_BATCHES = new ObjectArrayList<>();
+        /** Baked rails whose light was invalidated by a chunk load; processed under the frame budget. */
+        private static final ReferenceOpenHashSet<BakedRail> LIGHT_DIRTY_BAKED = new ReferenceOpenHashSet<>();
         private static int totalBakedVertices;
         private static long frameCounter;
         private static long capBackoffUntilFrame;
@@ -245,7 +264,10 @@ public final class BakedRailRenderer implements IGui {
                         }
                 }
                 for (int i = 0; i < READY_BATCHES.size(); i++) {
-                        READY_BATCHES.get(i).visibleRailsThisFrame++;
+                        final Batch batch = READY_BATCHES.get(i);
+                        if (batch.visibleRailsThisFrame++ == 0) {
+                                VISIBLE_BATCHES.add(batch);
+                        }
                 }
                 return !READY_BATCHES.isEmpty();
         }
@@ -275,120 +297,139 @@ public final class BakedRailRenderer implements IGui {
                 bakeDeadlineNanos = 0;
                 final long now = System.nanoTime();
                 final long workDeadlineNanos = now + effectiveBakeBudgetNanos();
-                final long recheckStartNanos = now;
-                int rechecks = 0;
 
                 try (final ProfilerSection ignored = ProfilerSection.push("mtr.railBakeEndFrame")) {
-                        // Rails marked unbakeable (model still building, cap) are revisited when
-                        // their data changes; a Rail instance the client data no longer holds
-                        // (track edited, world unloaded) is dropped here so the set cannot
-                        // retain stale rails until the next invalidate.
-                        final var unbakeableIterator = UNBAKEABLE.iterator();
-                        while (unbakeableIterator.hasNext()) {
-                                final Rail rail = unbakeableIterator.next();
-                                final RailWrapper railWrapper = MinecraftClientData.getInstance().railWrapperList.get(rail.getHexId());
-                                if (railWrapper == null || railWrapper.getRail() != rail) {
-                                        unbakeableIterator.remove();
+                        // 1. Periodic cleanup sweep: stale rails, unbakeable rails and empty batches.
+                        //    Only runs every SWEEP_INTERVAL_FRAMES frames instead of scanning the
+                        //    whole network on every frame.
+                        if (frameCounter % SWEEP_INTERVAL_FRAMES == 0) {
+                                final var unbakeableIterator = UNBAKEABLE.iterator();
+                                while (unbakeableIterator.hasNext()) {
+                                        final Rail rail = unbakeableIterator.next();
+                                        final RailWrapper railWrapper = MinecraftClientData.getInstance().railWrapperList.get(rail.getHexId());
+                                        if (railWrapper == null || railWrapper.getRail() != rail) {
+                                                unbakeableIterator.remove();
+                                        }
+                                }
+
+                                final var iterator = BAKED.reference2ObjectEntrySet().iterator();
+                                while (iterator.hasNext()) {
+                                        final var entry = iterator.next();
+                                        final BakedRail baked = entry.getValue();
+                                        final Rail rail = entry.getKey();
+                                        final RailWrapper railWrapper = MinecraftClientData.getInstance().railWrapperList.get(rail.getHexId());
+                                        if (frameCounter - baked.lastUsedFrame > STALE_FRAMES || railWrapper == null || railWrapper.getRail() != rail) {
+                                                removeBaked(entry.getKey(), baked);
+                                                LIGHT_DIRTY_BAKED.remove(baked);
+                                                iterator.remove();
+                                        }
+                                }
+
+                                final var batchIterator = BATCHES.values().iterator();
+                                while (batchIterator.hasNext()) {
+                                        final Batch batch = batchIterator.next();
+                                        if (batch.model == null && batch.included.isEmpty()) {
+                                                if (batch.emptySinceFrame == 0) {
+                                                        batch.emptySinceFrame = frameCounter;
+                                                } else if (frameCounter - batch.emptySinceFrame > STALE_FRAMES) {
+                                                        DIRTY_BATCHES.remove(batch);
+                                                        VISIBLE_BATCHES.remove(batch);
+                                                        batch.visibleRailsThisFrame = 0;
+                                                        batch.close();
+                                                        batchIterator.remove();
+                                                }
+                                        } else {
+                                                batch.emptySinceFrame = 0;
+                                        }
                                 }
                         }
 
-                        final var iterator = BAKED.reference2ObjectEntrySet().iterator();
-                        while (iterator.hasNext()) {
-                                final var entry = iterator.next();
-                                final BakedRail baked = entry.getValue();
-                                final Rail rail = entry.getKey();
-                                final RailWrapper railWrapper = MinecraftClientData.getInstance().railWrapperList.get(rail.getHexId());
-                                if (frameCounter - baked.lastUsedFrame > STALE_FRAMES || railWrapper == null || railWrapper.getRail() != rail) {
-                                        // Out of range for a while, or the track was edited (the client data
-                                        // now holds a different Rail instance for this id).
-                                        removeBaked(entry.getKey(), baked);
-                                        iterator.remove();
-                                        continue;
-                                }
-                                if (baked.lightDirty) {
-                                        if (System.nanoTime() < workDeadlineNanos) {
-                                                final long bakeStartNanos = System.nanoTime();
-                                                final BakedRail rebaked = bake(clientWorld, rail, baked.yOffset, baked.railWidth, baked.defaultTexture, baked.u1, baked.v1, baked.u2, baked.v2, baked.vertexCount);
-                                                statBakeNanos += System.nanoTime() - bakeStartNanos;
-                                                statBakes++;
-                                                if (rebaked != null) {
-                                                        // Keep the old VBO drawing until the dirty rebuild lands:
-                                                        // included[] still names this rail, so render() keeps
-                                                        // returning true and nothing flickers or doubles.
-                                                        unindexBaked(rail, baked);
-                                                        entry.setValue(rebaked);
-                                                        indexBaked(rail, rebaked);
-                                                        for (final var cellEntry : rebaked.bucketsByCell.long2ObjectEntrySet()) {
-                                                                for (final Bucket bucket : cellEntry.getValue().keySet()) {
-                                                                        batchFor(cellEntry.getLongKey(), bucket).dirty = true;
-                                                                }
+                        // 2. Light-dirty rails (chunk loads): re-bake under the budget.
+                        if (!LIGHT_DIRTY_BAKED.isEmpty()) {
+                                final var lightDirtyIterator = LIGHT_DIRTY_BAKED.iterator();
+                                while (lightDirtyIterator.hasNext()) {
+                                        final BakedRail baked = lightDirtyIterator.next();
+                                        if (!baked.lightDirty || BAKED.get(baked.rail) != baked) {
+                                                lightDirtyIterator.remove();
+                                                continue;
+                                        }
+                                        if (System.nanoTime() >= workDeadlineNanos) {
+                                                break;
+                                        }
+                                        lightDirtyIterator.remove();
+                                        final long bakeStartNanos = System.nanoTime();
+                                        final BakedRail rebaked = bake(clientWorld, baked.rail, baked.yOffset, baked.railWidth, baked.defaultTexture, baked.u1, baked.v1, baked.u2, baked.v2, baked.vertexCount);
+                                        statBakeNanos += System.nanoTime() - bakeStartNanos;
+                                        statBakes++;
+                                        if (rebaked != null) {
+                                                unindexBaked(baked.rail, baked);
+                                                BAKED.put(baked.rail, rebaked);
+                                                indexBaked(baked.rail, rebaked);
+                                                for (final var cellEntry : rebaked.bucketsByCell.long2ObjectEntrySet()) {
+                                                        for (final Bucket bucket : cellEntry.getValue().keySet()) {
+                                                                markDirty(batchFor(cellEntry.getLongKey(), bucket));
                                                         }
-                                                } else {
-                                                        // Failed re-bake: back off for a full refresh interval.
-                                                        // Retrying every frame re-walked the whole rail and
-                                                        // allocated a fresh recorder set each frame.
-                                                        baked.lightDirty = false;
-                                                        baked.lastLightSampleNanos = now;
+                                                }
+                                        } else {
+                                                baked.lightDirty = false;
+                                                baked.lastLightSampleNanos = now;
+                                        }
+                                }
+                        }
+
+                        // 3. Staggered light re-sample: only look for expired rails a few times
+                        //    per second; the actual re-walk is still bounded by the frame budget.
+                        if (frameCounter % LIGHT_SWEEP_INTERVAL_FRAMES == 0) {
+                                final long recheckStartNanos = now;
+                                int rechecks = 0;
+                                for (final var entry : BAKED.reference2ObjectEntrySet()) {
+                                        final BakedRail baked = entry.getValue();
+                                        if (baked.lightDirty) {
+                                                continue;
+                                        }
+                                        if (now - baked.lastLightSampleNanos > LIGHT_REFRESH_NANOS
+                                                        && rechecks < MAX_LIGHT_RECHECKS_PER_FRAME
+                                                        && System.nanoTime() - recheckStartNanos < LIGHT_RECHECK_BUDGET_NANOS) {
+                                                rechecks++;
+                                                statLightRechecks++;
+                                                baked.lastLightSampleNanos = now;
+                                                if (lightsChanged(clientWorld, entry.getKey(), baked)) {
+                                                        baked.lightDirty = true;
+                                                        LIGHT_DIRTY_BAKED.add(baked);
                                                 }
                                         }
-                                } else if (now - baked.lastLightSampleNanos > LIGHT_REFRESH_NANOS
-                                        && rechecks < MAX_LIGHT_RECHECKS_PER_FRAME
-                                        && System.nanoTime() - recheckStartNanos < LIGHT_RECHECK_BUDGET_NANOS) {
-                                        rechecks++;
-                                        statLightRechecks++;
-                                        baked.lastLightSampleNanos = now;
-                                        if (lightsChanged(clientWorld, rail, baked)) {
-                                                baked.lightDirty = true;
-                                        }
                                 }
                         }
 
-                        // A batch whose every rail was removed (edits, unloaded regions) is
-                        // dropped here with its buffers once it has stayed empty for a
-                        // while; until this existed the empty Batch objects stayed in the
-                        // map and were scanned every frame. A freshly created batch (its
-                        // recorders fill first, rebuild publishes included/model later) is
-                        // empty too, hence the grace of STALE_FRAMES.
-                        final var batchIterator = BATCHES.values().iterator();
-                        while (batchIterator.hasNext()) {
-                                final Batch batch = batchIterator.next();
-                                if (batch.model == null && batch.included.isEmpty()) {
-                                        if (batch.emptySinceFrame == 0) {
-                                                batch.emptySinceFrame = frameCounter;
-                                        } else if (frameCounter - batch.emptySinceFrame > STALE_FRAMES) {
-                                                batch.close();
-                                                batchIterator.remove();
-                                        }
-                                } else {
-                                        batch.emptySinceFrame = 0;
-                                }
-                        }
-
+                        // 4. Rebuild only batches that were explicitly marked dirty.
                         int rebuilds = 0;
-                        for (final Batch batch : BATCHES.values()) {
-                                if (!batch.dirty) {
-                                        continue;
-                                }
+                        final var dirtyIterator = DIRTY_BATCHES.iterator();
+                        while (dirtyIterator.hasNext()) {
+                                final Batch batch = dirtyIterator.next();
                                 if (rebuilds >= MAX_DIRTY_REBUILDS_PER_FRAME || System.nanoTime() >= workDeadlineNanos) {
                                         break;
                                 }
+                                dirtyIterator.remove();
                                 final long rebuildStartNanos = System.nanoTime();
-                                rebuild(batch);
+                                try {
+                                        rebuild(batch);
+                                        statRebuilds++;
+                                } catch (Throwable t) {
+                                        // One broken batch must not skip the remaining batches and drop
+                                        // the whole frame's baked rail geometry. Keep the previous VBO
+                                        // and stop retrying this batch until it is marked dirty again.
+                                        batch.dirty = false;
+                                        MTR.LOGGER.warn("[railBake] Failed to rebuild a rail batch; keeping the previous buffer", t);
+                                }
                                 statBakeNanos += System.nanoTime() - rebuildStartNanos;
-                                statRebuilds++;
                                 rebuilds++;
                         }
 
-                        // One draw per (region, bucket) that has visible rails this frame AND
-                        // whose exact recorded bounds intersect the camera frustum. Batches with
-                        // no visible rails keep their VBO for the next time the player looks
-                        // back, but cost nothing now; the frustum test fails open when no level
-                        // frustum is captured (shadow passes, hand rendering).
-                        for (final Batch batch : BATCHES.values()) {
+                        // 5. Draw the batches that rendered at least one rail this frame.
+                        for (int i = 0; i < VISIBLE_BATCHES.size(); i++) {
+                                final Batch batch = VISIBLE_BATCHES.get(i);
                                 if (batch.visibleRailsThisFrame > 0 && batch.model != null) {
                                         if (batch.aabb == null || BlockEntityRenderCulling.isVisible(clientWorld, batch.aabb)) {
-                                                // Every vertex of a batch carries its own baked light; the instance value
-                                                // only matters on the native path, which samples the batch position.
                                                 MainRenderer.renderModel(batch.models, batch.transform, LightTexture.FULL_BRIGHT);
                                                 statDrawnBatches++;
                                         } else {
@@ -397,6 +438,7 @@ public final class BakedRailRenderer implements IGui {
                                 }
                                 batch.visibleRailsThisFrame = 0;
                         }
+                        VISIBLE_BATCHES.clear();
                 }
         }
 
@@ -428,6 +470,7 @@ public final class BakedRailRenderer implements IGui {
                                         if (baked != null && rail.railMath.minX <= maxX && rail.railMath.maxX >= minX && rail.railMath.minZ <= maxZ && rail.railMath.maxZ >= minZ) {
                                                 baked.lightDirty = true;
                                                 baked.lastLightSampleNanos = now;
+                                                LIGHT_DIRTY_BAKED.add(baked);
                                         }
                                 });
                         }
@@ -445,6 +488,9 @@ public final class BakedRailRenderer implements IGui {
                 BAKED.clear();
                 CELL_RAILS.clear();
                 READY_BATCHES.clear();
+                DIRTY_BATCHES.clear();
+                VISIBLE_BATCHES.clear();
+                LIGHT_DIRTY_BAKED.clear();
                 UNBAKEABLE.clear();
                 totalBakedVertices = 0;
                 cachedLevel = null;
@@ -566,10 +612,10 @@ public final class BakedRailRenderer implements IGui {
                 for (final var cellEntry : cellBakers.long2ObjectEntrySet()) {
                         bucketsByCell.put(cellEntry.getLongKey(), cellEntry.getValue().recorders);
                 }
-                final BakedRail baked = new BakedRail(bucketsByCell, lights, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, vertexCount);
+                final BakedRail baked = new BakedRail(rail, bucketsByCell, lights, yOffset, railWidth, defaultTexture, u1, v1, u2, v2, vertexCount);
                 for (final var cellEntry : bucketsByCell.long2ObjectEntrySet()) {
                         for (final Bucket bucket : cellEntry.getValue().keySet()) {
-                                batchFor(cellEntry.getLongKey(), bucket).dirty = true;
+                                markDirty(batchFor(cellEntry.getLongKey(), bucket));
                         }
                 }
                 return baked;
@@ -605,7 +651,7 @@ public final class BakedRailRenderer implements IGui {
                 for (final var cellEntry : baked.bucketsByCell.long2ObjectEntrySet()) {
                         for (final Bucket bucket : cellEntry.getValue().keySet()) {
                                 final Batch batch = batchFor(cellEntry.getLongKey(), bucket);
-                                batch.dirty = true;
+                                markDirty(batch);
                                 batch.included.remove(rail);
                         }
                 }
@@ -617,8 +663,14 @@ public final class BakedRailRenderer implements IGui {
                 if (batch == null) {
                         batch = new Batch(key, anchorFor(cell));
                         BATCHES.put(key, batch);
+                        DIRTY_BATCHES.add(batch);
                 }
                 return batch;
+        }
+
+        private static void markDirty(Batch batch) {
+                batch.dirty = true;
+                DIRTY_BATCHES.add(batch);
         }
 
         /**
@@ -829,7 +881,7 @@ public final class BakedRailRenderer implements IGui {
                 @Nullable
                 private AABB aabb;
                 private int vertexCount;
-                private boolean dirty = true;
+                private boolean dirty;
                 /** Frame since which the batch has had neither a model nor an included rail (0 = not empty). */
                 private long emptySinceFrame;
                 private int visibleRailsThisFrame;
@@ -1091,6 +1143,7 @@ public final class BakedRailRenderer implements IGui {
         }
 
         private static final class BakedRail {
+                private final Rail rail;
                 /**
                  * The recorded geometry of this rail, per region and per bucket: a rail longer
                  * than the region size contributes to every region it passes through.
@@ -1109,7 +1162,8 @@ public final class BakedRailRenderer implements IGui {
                 private long lastLightSampleNanos;
                 private boolean lightDirty;
 
-                private BakedRail(Long2ObjectOpenHashMap<Object2ObjectOpenHashMap<Bucket, Recorder>> bucketsByCell, IntArrayList lights, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int vertexCount) {
+                private BakedRail(Rail rail, Long2ObjectOpenHashMap<Object2ObjectOpenHashMap<Bucket, Recorder>> bucketsByCell, IntArrayList lights, float yOffset, float railWidth, ResourceLocation defaultTexture, float u1, float v1, float u2, float v2, int vertexCount) {
+                        this.rail = rail;
                         this.bucketsByCell = bucketsByCell;
                         this.lights = lights;
                         this.yOffset = yOffset;

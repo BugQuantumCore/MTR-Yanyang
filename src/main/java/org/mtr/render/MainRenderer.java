@@ -281,6 +281,7 @@ public class MainRenderer {
                 NewOptimizedModel.resetLightVariantBuildBudget();
                 DebugOverlayRenderer.tickFrame();
                 org.mtr.tool.BenchmarkManager.frame();
+                runGuarded("preload", org.mtr.client.CustomResourceLoader::tickPreload);
 
                 // Spark / F3-compatible profiler sections around the MTR frame: the vanilla
                 // profiler tree gets one "mtr" section per frame with the domain renderers and

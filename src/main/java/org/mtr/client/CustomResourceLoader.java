@@ -91,6 +91,29 @@ public class CustomResourceLoader {
         private static volatile ObjectImmutableList<ObjectResource> objectsSnapshot = ObjectImmutableList.of();
         private static volatile ObjectImmutableList<LiftResource> liftsSnapshot = ObjectImmutableList.of();
 
+        /**
+         * Deferred, frame-budgeted preload queue. The reload used to block the render thread in
+         * {@code ModelLoaderBase.awaitParsing(10_000)} (the log showed this timing out after
+         * ten frozen seconds) and then synchronously built every matching vehicle. Models are
+         * now preloaded here a few per frame once their background parse has finished; the
+         * on-demand render path builds any model that is needed before its preload turn.
+         */
+        private static final ObjectArrayFIFOQueue<PreloadTask> PRELOAD_TASKS = new ObjectArrayFIFOQueue<>();
+        private static final long PRELOAD_FRAME_BUDGET_NANOS = 2_000_000L;
+        private static final int PRELOAD_MAX_TASKS_PER_FRAME = 4;
+        private static final int PRELOAD_MAX_PARSE_WAITS = 1200;
+        private static int preloadedVehiclesThisReload;
+        private static long preloadStartMillis;
+
+        private static final class PreloadTask {
+                private final VehicleResource vehicleResource;
+                private int parseWaits;
+
+                private PreloadTask(VehicleResource vehicleResource) {
+                        this.vehicleResource = vehicleResource;
+                }
+        }
+
         static {
                 for (final TransportMode transportMode : TransportMode.values()) {
                         VEHICLES.put(transportMode, new ObjectArrayList<>());
@@ -229,81 +252,67 @@ public class CustomResourceLoader {
                 MTR.LOGGER.info("Loaded {} objects", OBJECTS.size());
                 MTR.LOGGER.info("Loaded {} lifts", LIFTS.size());
 
-                // Wait for any in-flight OBJ / Blockbench parses (submitted by VehicleResource /
-                // RailResource / ObjectResource constructors above) to drain on the worker pool
-                // before we start the preload pass. Without this, models whose parse is still
-                // running would silently no-op out of {@code getCachedVehicleResource} and would
-                // then incur the parse-and-upload cost on the next render frame — exactly the
-                // first-encounter lag spike we are trying to remove. The 60 second cap is a
-                // safety net for pathological packs; in normal use parsing completes in well
-                // under one second after the synchronous registration loop above finishes.
-                // Bounded wait: a pathological/huge model previously froze the render thread for
-                // up to 60 seconds. Models still parsing are built on demand after the reload.
-                if (!ModelLoaderBase.awaitParsing(10_000L)) {
-                        MTR.LOGGER.warn("Timed out waiting for async model parsing to finish; preload may incur extra lag");
-                }
-
-                final long time1 = System.currentTimeMillis();
-
-                // NOTE: the preload pass must run on the render thread because the inner build
-                // step eventually calls VertexBuffer#uploadStatic (a GL call). The bulk of the
-                // work (OBJ / Blockbench parsing) has already been awaited above and runs in
-                // parallel on virtual threads; by the time we reach here every model is parsed
-                // and the synchronous build below is just GPU upload.
-                final int[] preloadedVehicleCount = {0};
+                // Queue the vehicle preload pass instead of blocking the render thread waiting
+                // for async model parses (see tickPreload). The old awaitParsing(10_000) froze
+                // the client for up to ten seconds on large packs and timed out in the field.
+                PRELOAD_TASKS.clear();
+                preloadedVehiclesThisReload = 0;
+                preloadStartMillis = System.currentTimeMillis();
                 VEHICLES.forEach((transportMode, vehicleResources) -> vehicleResources.forEach(vehicleResource -> {
                         if (vehicleResource.shouldPreload) {
-                                try {
-                                        vehicleResource.getCachedVehicleResource(0, 0);
-                                        preloadedVehicleCount[0]++;
-                                } catch (Exception e) {
-                                        // A model that fails to build must not abort the reload with every
-                                        // later vehicle still unbuilt; it simply renders nothing.
-                                        MTR.LOGGER.error("Failed to preload vehicle [{}]", vehicleResource.getId(), e);
-                                }
+                                PRELOAD_TASKS.enqueue(new PreloadTask(vehicleResource));
                         }
                 }));
 
-                final long time2 = System.currentTimeMillis();
-                if (preloadedVehicleCount[0] > 0) {
-                        MTR.LOGGER.info("Preloaded {} vehicles in {} ms", preloadedVehicleCount[0], time2 - time1);
-                }
-
-                final int[] preloadedRailCount = {0};
-                RAILS.forEach(railResource -> {
-                        if (railResource.shouldPreload) {
-                                try {
-                                        railResource.preload();
-                                        preloadedRailCount[0]++;
-                                } catch (Exception e) {
-                                        MTR.LOGGER.error("Failed to preload rail [{}]", railResource.getId(), e);
-                                }
-                        }
-                });
-
-                final long time3 = System.currentTimeMillis();
-                if (preloadedRailCount[0] > 0) {
-                        MTR.LOGGER.info("Preloaded {} rails in {} ms", preloadedRailCount[0], time3 - time2);
-                }
-
-                final int[] preloadedObjectCount = {0};
-                OBJECTS.forEach(objectResource -> {
-                        if (objectResource.shouldPreload) {
-                                try {
-                                        objectResource.preload();
-                                        preloadedObjectCount[0]++;
-                                } catch (Exception e) {
-                                        MTR.LOGGER.error("Failed to preload object [{}]", objectResource.getId(), e);
-                                }
-                        }
-                });
-
-                final long time4 = System.currentTimeMillis();
-                if (preloadedObjectCount[0] > 0) {
-                        MTR.LOGGER.info("Preloaded {} objects in {} ms", preloadedObjectCount[0], time4 - time3);
-                }
-
                 refreshResourceListSnapshots();
+        }
+
+        /**
+         * Drains a small slice of the deferred preload queue. Called once per render frame
+         * from {@code MainRenderer#render}; each vehicle builds on the render thread (GL
+         * upload) and models whose background parse is still running are retried next frame.
+         */
+        public static void tickPreload() {
+                if (PRELOAD_TASKS.isEmpty()) {
+                        return;
+                }
+                final long deadline = System.nanoTime() + PRELOAD_FRAME_BUDGET_NANOS;
+                int processed = 0;
+                while (!PRELOAD_TASKS.isEmpty() && processed < PRELOAD_MAX_TASKS_PER_FRAME) {
+                        final PreloadTask task = PRELOAD_TASKS.first();
+                        try {
+                                if (task.vehicleResource.getCachedVehicleResource(0, 0) != null) {
+                                        PRELOAD_TASKS.dequeue();
+                                        preloadedVehiclesThisReload++;
+                                        processed++;
+                                        if (System.nanoTime() >= deadline) {
+                                                break;
+                                        }
+                                        continue;
+                                }
+                        } catch (Throwable t) {
+                                MTR.LOGGER.error("Failed to preload vehicle [{}]", task.vehicleResource.getId(), t);
+                                PRELOAD_TASKS.dequeue();
+                                processed++;
+                                continue;
+                        }
+                        if (ModelLoaderBase.hasPendingParses() && task.parseWaits < PRELOAD_MAX_PARSE_WAITS) {
+                                // Parse still running on the worker: wait for a later frame instead
+                                // of blocking the render thread.
+                                task.parseWaits++;
+                                break;
+                        }
+                        // No parses left and the model still could not be built (empty/broken model):
+                        // give up on this vehicle instead of retrying it every frame.
+                        PRELOAD_TASKS.dequeue();
+                        processed++;
+                }
+                if (PRELOAD_TASKS.isEmpty()) {
+                        if (preloadedVehiclesThisReload > 0) {
+                                MTR.LOGGER.info("Preloaded {} vehicles in {} ms", preloadedVehiclesThisReload, System.currentTimeMillis() - preloadStartMillis);
+                        }
+                        preloadedVehiclesThisReload = 0;
+                }
         }
 
         /**

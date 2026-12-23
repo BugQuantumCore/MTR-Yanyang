@@ -70,6 +70,13 @@ public abstract class ModelLoaderBase {
 	}
 
 	/**
+	 * @return whether any asynchronous model parse is still running on the worker pool
+	 */
+	public static boolean hasPendingParses() {
+		return PENDING_PARSE_COUNT.get() > 0;
+	}
+
+	/**
 	 * Block until every outstanding model parse has finished or the timeout elapses.
 	 *
 	 * @param timeoutMillis max wait in milliseconds; {@code 0} or negative for no bound

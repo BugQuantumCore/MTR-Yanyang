@@ -52,7 +52,13 @@ public class RenderVehicleHelper {
 	private static final long DOOR_SCAN_TTL_MILLIS = 500;
 	private static final int DOOR_SCAN_CACHE_LIMIT = 4096;
 
-	private record DoorScanKey(AABB doorway, double x, double y, double z, double yaw, double pitch, double roll) {
+	/**
+	 * Value-typed scan key. The old key held the {@link AABB} instance: AABB overrides equals
+	 * but not hashCode, so the identity hash of the freshly allocated per-frame doorway boxes
+	 * never matched the cached entry and the ~45-block scan re-ran every frame. Primitive
+	 * bounds give the record stable equals/hashCode.
+	 */
+	private record DoorScanKey(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, double x, double y, double z, double yaw, double pitch, double roll) {
 	}
 
 	private record DoorScan(boolean canOpen, ObjectArrayList<BlockPos> doorPositions, long expiryTime) {
@@ -138,7 +144,7 @@ public class RenderVehicleHelper {
 			return false;
 		}
 
-		final DoorScanKey key = new DoorScanKey(doorway, positionAndRotation.position.x(), positionAndRotation.position.y(), positionAndRotation.position.z(), positionAndRotation.yaw, positionAndRotation.pitch, positionAndRotation.roll);
+		final DoorScanKey key = new DoorScanKey(doorway.minX, doorway.minY, doorway.minZ, doorway.maxX, doorway.maxY, doorway.maxZ, positionAndRotation.position.x(), positionAndRotation.position.y(), positionAndRotation.position.z(), positionAndRotation.yaw, positionAndRotation.pitch, positionAndRotation.roll);
 		final long currentTimeMillis = System.currentTimeMillis();
 		DoorScan doorScan = DOOR_SCAN_CACHE.getAndMoveToFirst(key);
 		if (doorScan == null || currentTimeMillis >= doorScan.expiryTime()) {

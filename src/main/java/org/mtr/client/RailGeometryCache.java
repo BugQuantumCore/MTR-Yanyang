@@ -26,9 +26,12 @@ import java.util.Set;
 public final class RailGeometryCache {
 
 	private static final int DOUBLES_PER_SEGMENT = 13;
-	private static final int MAX_DOUBLES = 2 * 1024 * 1024;
+	// 4096 entries / 32 MB of cached samples: the previous 1024-entry cap evicted entries
+	// mid-frame on large networks while a rail tool was held, so nearly every rail missed and
+	// re-ran RailMath.render every frame. Memory stays bounded by the double budget.
+	private static final int MAX_DOUBLES = 4 * 1024 * 1024;
 	private static final int MAX_ENTRY_DOUBLES = 64 * 1024;
-	private static final int MAX_ENTRIES = 1024;
+	private static final int MAX_ENTRIES = 4096;
 	private static final double[] UNCACHED = new double[0];
 	private final LinkedHashMap<Key, double[]> samples = new LinkedHashMap<>(16, 0.75F, true);
 	private int cachedDoubleCount;

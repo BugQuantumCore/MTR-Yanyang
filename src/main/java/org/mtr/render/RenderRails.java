@@ -67,6 +67,13 @@ public final class RenderRails implements IGui {
         private static final ResourceLocation ONE_WAY_RAIL_ARROW_TEXTURE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/one_way_rail_arrow.png");
         private static final ResourceLocation WHITE_TEXTURE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/white.png");
         private static final int INVALID_NODE_CHECK_RADIUS = 16;
+        private static final int INVALID_NODE_RESCAN_INTERVAL = 10;
+        private static final ObjectArrayList<BlockPos> invalidNodeCache = new ObjectArrayList<>();
+        private static final BlockPos.MutableBlockPos INVALID_NODE_SCAN_POS = new BlockPos.MutableBlockPos();
+        private static long invalidNodeScanCounter;
+        private static long invalidNodeLastScanCounter;
+        @Nullable
+        private static BlockPos invalidNodeCacheCenter;
         private static final double LIGHT_REFERENCE_OFFSET = 0.1;
         private static final int SIGNAL_DOTTED_LINE_SCALE = 4;
         private static final float SIGNAL_LINE_WIDTH = 1F / 16;
@@ -197,7 +204,7 @@ public final class RenderRails implements IGui {
                                                 (float) (x3 - offset1.x),
                                                 (float) (y3 - offset1.y + 0.5),
                                                 (float) (z3 - offset1.z),
-                                                holdingRailRelated ? dimForBerylBloom(RailType.getRailColor(rail)) : ARGB_BLACK
+                                                holdingRailRelated ? dimForBerylBloom(getPreviewColor(rail)) : ARGB_BLACK
                                         ), 0.5, 0, 0));
                                         break;
                                 case AIRPLANE:
@@ -222,15 +229,35 @@ public final class RenderRails implements IGui {
                                 renderNode(clientWorld.getBlockState(blockPos), blockPos, () -> true, VulkanCompat.overlayLightForBeryl(DEFAULT_LIGHT));
                         });
 
-                        // Render nodes with the connected block state but isn't actually connected
-                        for (int x = -INVALID_NODE_CHECK_RADIUS; x <= INVALID_NODE_CHECK_RADIUS; x++) {
-                                for (int y = -INVALID_NODE_CHECK_RADIUS; y <= INVALID_NODE_CHECK_RADIUS; y++) {
-                                        for (int z = -INVALID_NODE_CHECK_RADIUS; z <= INVALID_NODE_CHECK_RADIUS; z++) {
-                                                final BlockPos blockPos = clientPlayerEntity.blockPosition().offset(x, y, z);
-                                                final BlockState blockState = clientWorld.getBlockState(blockPos);
-                                                renderNode(blockState, blockPos, () -> blockState.getValue(BlockNode.IS_CONNECTED) && !MinecraftClientData.getInstance().positionsToRail.containsKey(MTR.blockPosToPosition(blockPos)), VulkanCompat.overlayLightForBeryl(MainRenderer.getFlashingLight()));
+                        // Render nodes with the connected block state but isn't actually connected.
+                        // The 33^3 BlockPos offset + getBlockState sweep used to run every frame
+                        // while a rail tool was held (35,937 allocations and lookups per frame).
+                        // The candidate positions depend only on the player's block position and
+                        // the world, so the sweep is cached and refreshed every
+                        // INVALID_NODE_RESCAN_INTERVAL frames; the per-frame pass only re-reads
+                        // the handful of connected node positions it found.
+                        final BlockPos playerBlockPos = clientPlayerEntity.blockPosition();
+                        if (invalidNodeCacheCenter == null || !invalidNodeCacheCenter.equals(playerBlockPos) || invalidNodeScanCounter - invalidNodeLastScanCounter >= INVALID_NODE_RESCAN_INTERVAL) {
+                                invalidNodeCacheCenter = playerBlockPos.immutable();
+                                invalidNodeLastScanCounter = invalidNodeScanCounter;
+                                invalidNodeCache.clear();
+                                for (int x = -INVALID_NODE_CHECK_RADIUS; x <= INVALID_NODE_CHECK_RADIUS; x++) {
+                                        for (int y = -INVALID_NODE_CHECK_RADIUS; y <= INVALID_NODE_CHECK_RADIUS; y++) {
+                                                for (int z = -INVALID_NODE_CHECK_RADIUS; z <= INVALID_NODE_CHECK_RADIUS; z++) {
+                                                        INVALID_NODE_SCAN_POS.set(playerBlockPos.getX() + x, playerBlockPos.getY() + y, playerBlockPos.getZ() + z);
+                                                        final BlockState blockState = clientWorld.getBlockState(INVALID_NODE_SCAN_POS);
+                                                        if (blockState.getBlock() instanceof BlockNode && blockState.getValue(BlockNode.IS_CONNECTED)) {
+                                                                invalidNodeCache.add(INVALID_NODE_SCAN_POS.immutable());
+                                                        }
+                                                }
                                         }
                                 }
+                        }
+                        invalidNodeScanCounter++;
+                        for (int i = 0; i < invalidNodeCache.size(); i++) {
+                                final BlockPos blockPos = invalidNodeCache.get(i);
+                                final BlockState blockState = clientWorld.getBlockState(blockPos);
+                                renderNode(blockState, blockPos, () -> blockState.getBlock() instanceof BlockNode && blockState.getValue(BlockNode.IS_CONNECTED) && !MinecraftClientData.getInstance().positionsToRail.containsKey(MTR.blockPosToPosition(blockPos)), VulkanCompat.overlayLightForBeryl(MainRenderer.getFlashingLight()));
                         }
                 }
 
@@ -294,7 +321,12 @@ public final class RenderRails implements IGui {
                         } else {
                                 final boolean flip = newStyle.endsWith("_2");
                                 CustomResourceLoader.getRailById(RailResource.getIdWithoutDirection(newStyle), railResource -> renderWithinRenderDistance(rail, (blockPos, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, tiltAngle) -> {
-                                        final int light = clientWorld.getMaxLocalRawBrightness(blockPos);
+                                        // Packed block/sky light: MainRenderer's model pipeline interprets
+                                        // this value as a lightmap coordinate (LightTexture.pack), not a raw
+                                        // 0-15 brightness. The raw value had block=0/sky=0 in its low bits, so
+                                        // every 3D rail model and eye candy rendered as a black silhouette while
+                                        // a rail tool was held (dynamic path).
+                                        final int light = LightTexture.pack(clientWorld.getBrightness(LightLayer.BLOCK, blockPos), clientWorld.getBrightness(LightLayer.SKY, blockPos));
                                         final double differenceX = x3 - x1;
                                         final double differenceZ = z3 - z1;
                                         final double yaw = Math.atan2(differenceZ, differenceX);
@@ -313,7 +345,8 @@ public final class RenderRails implements IGui {
 
                 // Render default rail or coloured rail
                 if (renderType[0] || renderState.hasColor) {
-                        final int color = renderState.hasColor ? renderState == RenderState.FLASHING ? MainRenderer.getFlashingColor(RailType.getRailColor(rail), 1) : RailType.getRailColor(rail) : ARGB_WHITE;
+                        final int previewColor = renderState.hasColor ? getPreviewColor(rail) : ARGB_WHITE;
+                        final int color = renderState.hasColor ? renderState == RenderState.FLASHING ? MainRenderer.getFlashingColor(previewColor, 1) : previewColor : ARGB_WHITE;
 
                         final ResourceLocation texture = renderType[1] && !renderType[0] ? IRON_BLOCK_TEXTURE : defaultTexture;
                         renderWithinRenderDistance(rail, (blockPos, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, tiltAngle) -> {
@@ -325,6 +358,43 @@ public final class RenderRails implements IGui {
                                 });
                         }, 0.5, -railWidth, railWidth);
                 }
+        }
+
+        /**
+         * Preview colour for a rail while a rail tool is held. Custom rail styles use the
+         * {@link RailResource#getColor()} material colour instead of the speed-tier enum
+         * colour; custom speeds that match no {@link RailType} entry used to fall through to
+         * opaque black. Falls back to a neutral light grey when no colour can be resolved.
+         */
+        private static int getPreviewColor(Rail rail) {
+                final int customColor = getCustomRailColor(rail);
+                if (customColor != 0) {
+                        return ARGB_BLACK | customColor;
+                }
+                final int railTypeColor = RailType.getRailColor(rail);
+                return railTypeColor == ARGB_BLACK ? ARGB_LIGHT_GRAY : railTypeColor;
+        }
+
+        /**
+         * Resolves the material colour of the first custom style on the rail, or {@code 0}
+         * when the rail only uses the default (procedural) style.
+         */
+        private static int getCustomRailColor(Rail rail) {
+                for (final String style : rail.getStyles()) {
+                        final String newStyle;
+                        if (Config.getClient().getDefaultRail3D() && rail.getTransportMode() == TransportMode.TRAIN) {
+                                newStyle = style.equals(CustomResourceLoader.DEFAULT_RAIL_ID) ? rail.isSiding() ? CustomResourceLoader.DEFAULT_RAIL_3D_SIDING_ID : CustomResourceLoader.DEFAULT_RAIL_3D_ID : style;
+                        } else {
+                                newStyle = style;
+                        }
+                        if (!newStyle.equals(CustomResourceLoader.DEFAULT_RAIL_ID)) {
+                                final RailResource railResource = CustomResourceLoader.getRailById(RailResource.getIdWithoutDirection(newStyle));
+                                if (railResource != null) {
+                                        return railResource.getColor();
+                                }
+                        }
+                }
+                return 0;
         }
 
         private static void renderSignalsStandard(ClientLevel clientWorld, Rail rail) {

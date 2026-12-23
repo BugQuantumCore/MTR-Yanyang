@@ -29,27 +29,28 @@ public final class DataHelper {
 	}
 
 	private static String[] splitStationExitName(String stationExitName) {
-		final char[] chars = stationExitName.toCharArray();
-		final StringBuilder firstString = new StringBuilder();
-		final StringBuilder secondString = new StringBuilder();
-		int firstCharType = 0;
-
-		for (int i = 0; i < chars.length; i++) {
-			final char c = chars[i];
-			if (i == 0) {
-				firstCharType = getCharType(c);
-				firstString.append(c);
-			} else {
-				if (firstCharType != 0 && getCharType(c) == firstCharType) {
-					firstString.append(c);
-				} else {
-					firstCharType = 0;
-					secondString.append(c);
-				}
-			}
+		// Split into the identifier drawn large and the sub-number drawn small and raised.
+		// Previously the split happened at the first change of character class, so a
+		// mixed-case name like "Exit 1" became "E" + "xit 1". Keep the whole leading word
+		// (letters of any case, or digits) as the identifier and put the remainder into
+		// the sub-part, dropping the separating whitespace.
+		if (stationExitName.isEmpty()) {
+			return new String[]{"", ""};
 		}
-
-		return new String[]{firstString.toString(), secondString.toString()};
+		final int firstType = Character.isLetter(stationExitName.charAt(0)) ? 1 : Character.isDigit(stationExitName.charAt(0)) ? 2 : 0;
+		if (firstType != 0) {
+			int split = 1;
+			while (split < stationExitName.length()) {
+				final char c = stationExitName.charAt(split);
+				final boolean same = firstType == 1 ? Character.isLetter(c) : Character.isDigit(c);
+				if (!same) {
+					break;
+				}
+				split++;
+			}
+			return new String[]{stationExitName.substring(0, split), stationExitName.substring(split).stripLeading()};
+		}
+		return new String[]{stationExitName.substring(0, 1), stationExitName.substring(1).stripLeading()};
 	}
 
 	private static int getCharType(char c) {

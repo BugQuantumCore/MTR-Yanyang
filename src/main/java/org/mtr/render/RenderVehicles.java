@@ -15,6 +15,7 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
+import org.mtr.MTR;
 import org.mtr.client.*;
 import org.mtr.config.Config;
 import org.mtr.core.data.Passenger;
@@ -30,6 +31,7 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.mtr.resource.VehicleResource;
 import org.mtr.resource.VehicleResourceCache;
 import org.mtr.servlet.ResourcePackCreatorOperationServlet;
@@ -52,6 +54,8 @@ public final class RenderVehicles {
          * whenever the dynamic vehicle snapshot arrives (see PacketUpdateDynamicData).
          */
         public static final Object2ObjectOpenHashMap<UUID, RidingPlayerInterpolation> RIDING_PLAYER_INTERPOLATIONS = new Object2ObjectOpenHashMap<>();
+        private static final ObjectOpenHashSet<String> LOGGED_VEHICLE_FAILURES = new ObjectOpenHashSet<>();
+        private static long lastInterpolationPruneMillis;
 
         /**
          * Collision boxes are dimension-keyed, but a same-dimension rejoin would otherwise
@@ -71,6 +75,11 @@ public final class RenderVehicles {
 
                 final double renderDistance = minecraftClient.levelRenderer.getLastViewDistance() * 16;
                 final Vec3 cameraPosition = minecraftClient.gameRenderer.getMainCamera().getPosition();
+                final long nowMillis = System.currentTimeMillis();
+                if (nowMillis - lastInterpolationPruneMillis >= 1000) {
+                        lastInterpolationPruneMillis = nowMillis;
+                        pruneRidingPlayerInterpolations(30_000);
+                }
 
                 // When riding a moving vehicle, the client movement is always out of sync with the vehicle rendering. This produces annoying shaking effects.
                 // Offsets are used to render the vehicle with respect to the player position rather than the absolute world position, eliminating shaking.
@@ -89,8 +98,11 @@ public final class RenderVehicles {
                         cachedCollisionLevel = clientWorld;
                 }
 
-                // Iterate all vehicles that the client knows about
+                // Iterate all vehicles that the client knows about. Each vehicle is isolated: a
+                // throwing per-car callback used to abort the rest of the vehicle list (and skip
+                // VehicleCollisions.endFrame, leaving stale invisible walls).
                 MinecraftClientData.getInstance().vehicles.forEach(vehicle -> {
+                try {
                         // Riding check first (cheap) — the vehicle the player is riding must never be
                         // distance-skipped below, and its collision boxes are removed so the rider walks
                         // freely inside the car.
@@ -295,7 +307,7 @@ public final class RenderVehicles {
                                                                 previousBarrierPositionsList.add(new PreviousConnectionPositions());
                                                         }
 
-                                                        if (isWithinHalfRenderDistance) {
+                                                        if (isWithinRenderDistance) {
                                                                 // Render gangway
                                                                 renderConnection(
                                                                         vehicleResource.hasGangway1(),
@@ -411,7 +423,9 @@ public final class RenderVehicles {
                                                                                 final AABB floor = vehicleResourceCache.floorsWithNormalizedArea.get(floorIndex).floor;
                                                                                 return new PassengerRenderCache.VehiclePosition(
                                                                                         floor.minX + (floor.getXsize() == 0 ? 0 : random.nextDouble(floor.getXsize())),
-                                                                                        floor.minY + (floor.getYsize() == 0 ? 0 : random.nextDouble(floor.getYsize())),
+                                                                                        // Feet belong on the floor's top surface; the random offset
+                                                                                        // inside the AABB sank AI passengers into thick floors.
+                                                                                        floor.maxY,
                                                                                         floor.minZ + (floor.getZsize() == 0 ? 0 : random.nextDouble(floor.getZsize())),
                                                                                         random.nextDouble(Math.PI * 2)
                                                                                 );
@@ -442,6 +456,9 @@ public final class RenderVehicles {
                                         previousGangwayMovementPositions.gangwayMovementPositions = gangwayMovementPositions2;
                                 });
                         });
+                } catch (Throwable t) {
+                        logVehicleFailure(vehicle.getId(), t);
+                }
                 });
 
                 // Publish the car boxes gathered this frame (also prunes stale ones), then run the
@@ -451,6 +468,30 @@ public final class RenderVehicles {
                 if (canRide && !ridingAnyVehicle[0]) {
                         VehicleCollisions.applyKnockback(clientWorld, clientPlayerEntity);
                 }
+        }
+
+        /**
+         * Drops interpolation state for riders/AI passengers that have not been rendered for
+         * {@code maxIdleMillis}. Pruning by the live riding-entity list on every dynamic packet
+         * used to evict on-board AI passengers that are not vehicle riding entities, forcing
+         * their interpolation state to be re-allocated every update.
+         */
+        public static void pruneRidingPlayerInterpolations(long maxIdleMillis) {
+                final long now = System.currentTimeMillis();
+                RIDING_PLAYER_INTERPOLATIONS.values().removeIf(interpolation -> interpolation.lastUsedMillis > 0 && now - interpolation.lastUsedMillis > maxIdleMillis);
+        }
+
+        private static void logVehicleFailure(long vehicleId, Throwable t) {
+                final String key = "vehicle-" + vehicleId;
+                synchronized (LOGGED_VEHICLE_FAILURES) {
+                        if (LOGGED_VEHICLE_FAILURES.size() > 512) {
+                                LOGGED_VEHICLE_FAILURES.clear();
+                        }
+                        if (!LOGGED_VEHICLE_FAILURES.add(key)) {
+                                return;
+                        }
+                }
+                MTR.LOGGER.warn("[{}] Vehicle render failed; the vehicle is skipped until the error clears", key, t);
         }
 
         /** Releases session state when leaving a world, before rendering can stop. */
@@ -831,6 +872,10 @@ public final class RenderVehicles {
                 Vector interpolatedPosition = null;
 
                 RidingPlayerInterpolation ridingPlayerInterpolation = RIDING_PLAYER_INTERPOLATIONS.get(playerEntity.getUUID());
+                final long interpolationNowMillis = System.currentTimeMillis();
+                if (ridingPlayerInterpolation != null) {
+                        ridingPlayerInterpolation.lastUsedMillis = interpolationNowMillis;
+                }
                 if (ridingPlayerInterpolation != null) {
                         // Interpolate movement
                         if (ridingCar >= 0 && ridingPlayerInterpolation.ridingCar == ridingCar) {
@@ -849,6 +894,7 @@ public final class RenderVehicles {
                                 }
                         }
                         ridingPlayerInterpolation.ridingCar = ridingCar;
+                        ridingPlayerInterpolation.lastUsedMillis = interpolationNowMillis;
                         ridingPlayerInterpolation.previousX = playerOffsetVector.x;
                         ridingPlayerInterpolation.previousY = playerOffsetVector.y;
                         ridingPlayerInterpolation.previousZ = playerOffsetVector.z;
@@ -864,6 +910,7 @@ public final class RenderVehicles {
                         ridingPlayerInterpolation.interpolationY.setValueDirect(playerOffsetVector.y);
                         ridingPlayerInterpolation.interpolationZ.setValueDirect(playerOffsetVector.z);
                         ridingPlayerInterpolation.ridingCar = ridingCar;
+                        ridingPlayerInterpolation.lastUsedMillis = interpolationNowMillis;
                         ridingPlayerInterpolation.previousX = playerOffsetVector.x;
                         ridingPlayerInterpolation.previousY = playerOffsetVector.y;
                         ridingPlayerInterpolation.previousZ = playerOffsetVector.z;
@@ -878,7 +925,7 @@ public final class RenderVehicles {
                 );
 
                 final Minecraft minecraftClient = Minecraft.getInstance();
-                if (offsetVector != null || CullingHelper.getDistanceFromCamera(playerRenderingPositionAndRotation.position.x(), playerRenderingPositionAndRotation.position.y(), playerRenderingPositionAndRotation.position.z()) <= minecraftClient.levelRenderer.getLastViewDistance() * 8) {
+                if (offsetVector != null || CullingHelper.getDistanceFromCamera(playerRenderingPositionAndRotation.position.x(), playerRenderingPositionAndRotation.position.y(), playerRenderingPositionAndRotation.position.z()) <= minecraftClient.levelRenderer.getLastViewDistance() * 16) {
                         final StoredMatrixTransformations storedMatrixTransformations = getStoredMatrixTransformations(offsetVector == null, playerRenderingPositionAndRotation, -oscillationAmount / 2);
 
                         // Sample the packed world light at the rider's actual position.
@@ -1056,6 +1103,7 @@ public final class RenderVehicles {
                 private double previousX;
                 private double previousY;
                 private double previousZ;
+                private long lastUsedMillis;
 
                 public final UUID uuid;
                 private final Interpolation interpolationX;

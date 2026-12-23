@@ -4,10 +4,12 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
 import org.mtr.MTR;
@@ -28,10 +30,11 @@ public class RenderEyeCandy extends BlockEntityRendererExtension<BlockEyeCandy.E
 	@Override
 	public void render(BlockEyeCandy.EyeCandyBlockEntity blockEntity, PoseStack matrixStack2, MultiBufferSource vertexConsumerProvider, ClientLevel world, LocalPlayer player, float tickDelta, int light, int overlay) {
 		final StoredMatrixTransformations storedMatrixTransformations = new StoredMatrixTransformations(0.5 + blockEntity.getBlockPos().getX(), blockEntity.getBlockPos().getY(), 0.5 + blockEntity.getBlockPos().getZ());
-		// The model colour-dim path expects a RAW 0-15 brightness (MainRenderer divides it
-		// by 0xF); feeding it the packed lightmap handed to this renderer always read as
-		// full-bright, so the model never dimmed at night or in tunnels. Mirrors RenderRails.
-		final int newLight = blockEntity.isFullBrightness() ? DEFAULT_LIGHT : world.getMaxLocalRawBrightness(blockEntity.getBlockPos());
+		// Packed block/sky lightmap: MainRenderer's model pipeline reads this value as a
+		// lightmap coordinate (LightTexture.pack). The raw 0-15 brightness used by upstream
+		// has block=0/sky=0 in its low bits, so every eye-candy model rendered as a black
+		// silhouette on the dynamic path. Mirrors RenderRails.
+		final int newLight = blockEntity.isFullBrightness() ? DEFAULT_LIGHT : LightTexture.pack(world.getBrightness(LightLayer.BLOCK, blockEntity.getBlockPos()), world.getBrightness(LightLayer.SKY, blockEntity.getBlockPos()));
 
 		if ((RenderRails.isHoldingRailRelated(player) || player.isHolding(Blocks.EYE_CANDY.get().asItem())) && Minecraft.getInstance().screen == null) {
 			MainRenderer.scheduleRender(EYE_CANDY_ITEM_TEXTURE, false, QueuedRenderLayer.INTERIOR, (matrixStack, vertexConsumer, offset) -> {

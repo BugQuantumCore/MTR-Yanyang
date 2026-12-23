@@ -61,7 +61,7 @@ public final class VehicleCollisions {
         private static final long STALE_MILLIS = 500;
 
         /** Upper bound on simultaneously registered car boxes (bounded by the car count in range). */
-        private static final int LIMIT = 256;
+        private static final int LIMIT = 1024;
 
         /** A car must be moving at least this fast (blocks/second) before it can knock a player flying. */
         private static final double KNOCKBACK_MIN_SPEED = 1.5;

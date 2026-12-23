@@ -5,6 +5,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LightLayer;
+import org.jspecify.annotations.Nullable;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.core.data.*;
@@ -137,7 +138,16 @@ public class RenderPassengers {
 							: passenger.getEndLandmarkId() == 0 ? walkHome != null && isSimpleAreaNearCamera(walkHome)
 							: walkLandmark != null && isSimpleAreaNearCamera(walkLandmark);
 					if (!startNear && !endNear) {
-						return;
+						final SimpleAreaBase startArea = platform1 != null ? null : walkHome;
+						final SimpleAreaBase endArea = platform2 != null ? null
+								: passenger.getEndLandmarkId() == 0 ? walkHome : walkLandmark;
+						// A long transfer leg can pass through the view even when both endpoint
+						// areas are far away (for example a long corridor across the render
+						// boundary). Test the endpoint-centre segment against the view distance
+						// before dropping the passenger.
+						if (!isWalkSegmentNearCamera(platform1, startArea, platform2, endArea)) {
+							return;
+						}
 					}
 
 					final PositionAndYaw positionAndYaw1;
@@ -231,6 +241,52 @@ public class RenderPassengers {
 				Math.min(area.getMinX(), area.getMaxX()) - 1, Math.min(area.getMinY(), area.getMaxY()) - 1, Math.min(area.getMinZ(), area.getMaxZ()) - 1,
 				Math.max(area.getMinX(), area.getMaxX()) + 1, Math.max(area.getMinY(), area.getMaxY()) + 3, Math.max(area.getMinZ(), area.getMaxZ()) + 1
 		) != Integer.MAX_VALUE;
+	}
+
+	private static boolean isWalkSegmentNearCamera(@Nullable Platform platform1, @Nullable SimpleAreaBase area1, @Nullable Platform platform2, @Nullable SimpleAreaBase area2) {
+		final double[] start = getWalkEndpointCentre(platform1, area1);
+		final double[] end = getWalkEndpointCentre(platform2, area2);
+		if (start == null || end == null) {
+			return true;
+		}
+		final Minecraft minecraftClient = Minecraft.getInstance();
+		if (minecraftClient.level == null) {
+			return false;
+		}
+		final net.minecraft.world.phys.Vec3 camera = minecraftClient.gameRenderer.getMainCamera().getPosition();
+		final double dx = end[0] - start[0];
+		final double dy = end[1] - start[1];
+		final double dz = end[2] - start[2];
+		final double lengthSq = dx * dx + dy * dy + dz * dz;
+		final double t = lengthSq <= 0 ? 0 : Math.clamp(((camera.x - start[0]) * dx + (camera.y - start[1]) * dy + (camera.z - start[2]) * dz) / lengthSq, 0, 1);
+		final double x = start[0] + dx * t;
+		final double y = start[1] + dy * t;
+		final double z = start[2] + dz * t;
+		final double renderDistance = minecraftClient.levelRenderer.getLastViewDistance() * 16;
+		return CullingHelper.getDistanceFromCamera(x, y, z) <= renderDistance;
+	}
+
+	@Nullable
+	private static double[] getWalkEndpointCentre(@Nullable Platform platform, @Nullable SimpleAreaBase area) {
+		if (platform != null) {
+			final org.mtr.core.data.Rail rail = platform.rail;
+			if (rail == null) {
+				return null;
+			}
+			return new double[]{
+					(rail.railMath.minX + rail.railMath.maxX) / 2,
+					(rail.railMath.minY + rail.railMath.maxY) / 2,
+					(rail.railMath.minZ + rail.railMath.maxZ) / 2
+			};
+		}
+		if (area == null) {
+			return null;
+		}
+		return new double[]{
+				(area.getMinX() + area.getMaxX()) / 2,
+				(area.getMinY() + area.getMaxY()) / 2,
+				(area.getMinZ() + area.getMaxZ()) / 2
+		};
 	}
 
 	private static boolean isPlatformNearCamera(Platform platform) {
@@ -453,7 +509,7 @@ public class RenderPassengers {
 			smoothedPositionAndYaw = positionAndYaw;
 		}
 
-		if (clientWorld != null && CullingHelper.getDistanceFromCamera(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z) <= minecraftClient.levelRenderer.getLastViewDistance() * 8) {
+		if (clientWorld != null && CullingHelper.getDistanceFromCamera(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z) <= minecraftClient.levelRenderer.getLastViewDistance() * 16) {
 			MainRenderer.scheduleRender(QueuedRenderLayer.EXTERIOR, (matrixStack, vertexConsumer, offset) -> {
 				matrixStack.pushPose();
 				matrixStack.translate(smoothedPositionAndYaw.x - offset.x, smoothedPositionAndYaw.y - offset.y, smoothedPositionAndYaw.z - offset.z);

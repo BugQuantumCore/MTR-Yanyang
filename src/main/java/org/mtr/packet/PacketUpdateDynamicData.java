@@ -63,7 +63,9 @@ public final class PacketUpdateDynamicData extends PacketRequestResponseBase {
                         if (hasUpdate1) {
                                 MTRClient.HIDDEN_PLAYERS.clear();
                                 minecraftClientData.vehicles.forEach(vehicle -> vehicle.vehicleExtraData.iterateRidingEntities(vehicleRidingEntity -> MTRClient.HIDDEN_PLAYERS.add(vehicleRidingEntity.uuid)));
-                                RenderVehicles.RIDING_PLAYER_INTERPOLATIONS.values().removeIf(ridingPlayerInterpolation -> !MTRClient.HIDDEN_PLAYERS.contains(ridingPlayerInterpolation.uuid));
+                                // Interpolation state is pruned by idle time in RenderVehicles instead of
+                                // against HIDDEN_PLAYERS here (AI passengers are not riding entities and were
+                                // re-allocated on every dynamic update).
                         }
                         // Vehicle, lift and passenger snapshots never change the rail graph or stations;
                         // only refresh the dynamic wrappers instead of the full sync.

@@ -183,8 +183,16 @@ public class RouteMapGenerator implements IGui {
 
 			final NativeImage nativeImage = new NativeImage(NativeImage.Format.RGBA, width, height, false);
 			nativeImage.fillRect(0, 0, width, height, 0);
-			drawString(nativeImage, pixels, width / 2, height / 2, dimensions, HorizontalAlignment.CENTER, VerticalAlignment.CENTER, ARGB_BLACK | stationColor, textColor, false);
-			clearColor(nativeImage, ARGB_BLACK | stationColor);
+			final int backgroundColor = ARGB_BLACK | stationColor;
+			// The plate is tinted with the station colour and the block's text colour is
+			// white / light grey / black. When both match or are too close (black station +
+			// black text, white station + white text) the glyphs were either invisible or,
+			// because their pixel equalled the background cleared below, erased completely.
+			// Keep the requested colour only when it actually contrasts; otherwise pick the
+			// opposite black/white for this plate.
+			final int contrastingTextColor = ensureContrastingTextColor(textColor, backgroundColor);
+			drawString(nativeImage, pixels, width / 2, height / 2, dimensions, HorizontalAlignment.CENTER, VerticalAlignment.CENTER, backgroundColor, contrastingTextColor, false);
+			clearColor(nativeImage, backgroundColor);
 			return nativeImage;
 		} catch (Exception e) {
 			MTR.LOGGER.error("", e);
@@ -206,11 +214,14 @@ public class RouteMapGenerator implements IGui {
 			final int[] dimensions = new int[2];
 			final byte[] pixels = DynamicTextureCache.instance.getTextPixels(stationName, dimensions, width - size - padding, size - padding * 2, fontSizeBig * 3, fontSizeSmall * 3, padding, HorizontalAlignment.LEFT);
 			final int xOffset = (width - dimensions[0] - size) / 2;
-			final int fakeBackgroundColor = textColor == ARGB_BLACK ? textColor + 0x010101 : 0;
+			// The entrance plate is the dark-blue block texture; black text on it was
+			// low-contrast. Ensure the drawn glyph colour contrasts with the dark plate.
+			final int entranceTextColor = ensureContrastingTextColor(textColor, ARGB_BLACK | 0x25324D);
+			final int fakeBackgroundColor = (entranceTextColor & RGB_WHITE) == 0 ? entranceTextColor + 0x010101 : 0;
 
 			final NativeImage nativeImage = new NativeImage(NativeImage.Format.RGBA, width, size, false);
 			drawResource(nativeImage, LOGO_RESOURCE, xOffset, 0, size, size, false, 0, 1, 0, true);
-			drawString(nativeImage, pixels, size + xOffset, size / 2, dimensions, HorizontalAlignment.LEFT, VerticalAlignment.CENTER, fakeBackgroundColor, textColor, false);
+			drawString(nativeImage, pixels, size + xOffset, size / 2, dimensions, HorizontalAlignment.LEFT, VerticalAlignment.CENTER, fakeBackgroundColor, entranceTextColor, false);
 			clearColor(nativeImage, fakeBackgroundColor);
 
 			return nativeImage;
@@ -913,6 +924,25 @@ public class RouteMapGenerator implements IGui {
 		if (Utilities.isBetween(x, 0, nativeImage.getWidth() - 1) && Utilities.isBetween(y, 0, nativeImage.getHeight() - 1)) {
 			setPixel(nativeImage, x, y, color);
 		}
+	}
+
+	/**
+	 * Returns {@code textColor} when its perceived luminance differs enough from the
+	 * background, otherwise black or white whichever contrasts with the background.
+	 */
+	private static int ensureContrastingTextColor(int textColor, int backgroundColor) {
+		final int textRgb = textColor & RGB_WHITE;
+		final int backgroundRgb = backgroundColor & RGB_WHITE;
+		final double textLuminance = relativeLuminance(textRgb);
+		final double backgroundLuminance = relativeLuminance(backgroundRgb);
+		if (textRgb != backgroundRgb && Math.abs(textLuminance - backgroundLuminance) >= 0.25) {
+			return ARGB_BLACK | textRgb;
+		}
+		return ARGB_BLACK | (backgroundLuminance < 0.5 ? 0xFFFFFF : 0x000000);
+	}
+
+	private static double relativeLuminance(int rgb) {
+		return (0.299 * ((rgb >> 16) & 0xFF) + 0.587 * ((rgb >> 8) & 0xFF) + 0.114 * (rgb & 0xFF)) / 255.0;
 	}
 
 	private static void clearColor(NativeImage nativeImage, int color) {

@@ -44,7 +44,10 @@ public abstract class SpecialSignPlatformStationRendererBase<T extends NameColor
 			final ObjectObjectImmutablePair<IntArrayList, String> dataColorsAndDestinations = getColorsAndText(data, customText);
 			final IntArrayList colors = dataColorsAndDestinations == null ? null : dataColorsAndDestinations.left();
 			final int colorCount = colors == null ? 1 : colors.size();
-			final float y1 = y + (small ? signSize * SignResource.SMALL_SIGN_PADDING : 0) + i * largeTextureSize;
+			// Small signs shrink each row and leave a padding gap between rows; the old
+			// step used largeTextureSize and packed all rows into the top with leftover space.
+			final float rowStep = small && dataCount > 1 ? textureSize + SignResource.SMALL_SIGN_PADDING * signSize / dataCount : textureSize;
+			final float y1 = y + (small ? signSize * SignResource.SMALL_SIGN_PADDING : 0) + i * rowStep;
 
 			// Texture
 			for (int j = 0; j < colorCount; j++) {

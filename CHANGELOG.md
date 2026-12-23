@@ -2,6 +2,38 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.27 (2026-12-23)
+
+基于 GLM《MTR-Yanyang 1.21.x 渲染代码复审报告》（R1–R26，含 `latest (7).log` 分析）的修复版本。报告共 26 项（高 4、中 8、低 14），本版修复 23 项（R4 同时修正了文字垂直居中），复核确认 1 项非缺陷（R25），2 项（R10、R13）保留为已知项。
+
+- **手持轨道工具时 3D 轨道 / eye candy 变黑（R1，高）**：`RenderRails` 的 3D 轨道样式与 `RenderEyeCandy` 把 `getMaxLocalRawBrightness` 的原始 0–15 亮度直接传给 `MainRenderer.renderModel`，而模型管线将右侧 int 按 `LightTexture.pack(block, sky)` 解释：原始值低 8 位为 0，即 block=0、sky=0，所有动态路径的轨道模型与 eye candy 渲染为纯黑剪影（与烘焙轨道切换时表现为闪烁/变黑）。现两处均改为 `LightTexture.pack(getBrightness(BLOCK, pos), getBrightness(SKY, pos))`，与烘焙路径和 `PositionAndRotation` 一致。
+- **刷子彩色 / 预览覆盖层忽略材料颜色、自定义速度变黑（R2，高）**：`RenderRails` 在 `COLORED`/`FLASHING` 状态只用 `RailType.getRailColor`（按速度档位匹配枚举，匹配不到返回 `ARGB_BLACK`），且从未使用 `RailResource#getColor()`。现新增 `getPreviewColor(rail)`：优先取轨道自定义样式的 `RailResource#getColor()` 作为材料颜色（补上 alpha），无自定义样式时退回速度档位颜色，未知自定义速度返回 `ARGB_LIGHT_GRAY` 而不再是不透明黑色；单向箭头与闪烁预览同样使用该颜色。
+- **高站名牌文字被 `clearColor` 擦除 / 与牌面同色不可见（R3、R12，高/中）**：`RouteMapGenerator.generateTallStationName` 用车站颜色填充文字背景后，仅在不等于背景时保留文字像素并清除背景；当文字颜色与车站颜色相同或过近（黑站黑字、白站白字、浅灰站白字）时文字被一并清除或几乎不可见。现新增 `ensureContrastingTextColor`：按感知亮度差（阈值 0.25）决定是否保留请求的文字颜色，否则自动改用与背景对比的黑/白；同时统一 `ARGB_BLACK | textColor`，文字不再与背景完全同色。入口牌（`generateStationNameEntrance`）黑色文字在 `dark_blue` 底板上对比过低的问题（R26）同样经该函数处理（深蓝底自动改用白字）。
+- **出站口标识 / 子编号排版（R4，高）**：复核确认调用方传入的 `x` 是贴片内区中心，原 `textX` 在内容宽度不超过牌宽时等价于居中（改写为显式 `x - (width1 + width2) * scale / 2`，两种 scale 分支均正确）；同时发现原 `renderText` 的 `textY = y + height / 2` 把**已经居中的 y** 又向下加了半格，文字实际以贴片下缘为中心，现改为 `textY = y`，标识与子编号在贴片内水平、垂直同时居中。
+- **资源重载阻塞渲染线程最长 10 秒（R5，中；日志已复现）**：`CustomResourceLoader.reload` 的 `ModelLoaderBase.awaitParsing(10_000)` 用 `Thread.sleep(5)` 在渲染线程轮询，日志出现 `Timed out waiting for async model parsing` 后继续同步预加载。现移除阻塞等待，预加载改为 `CustomResourceLoader.tickPreload()` 在每帧渲染线程以约 2 ms 预算、每帧最多 4 辆车推进（`MainRenderer.render` 以 `runGuarded("preload")` 调用）；后台解析尚未完成时当帧跳过、下一帧重试（最多等待 1200 帧），解析全部结束后仍无法构建的车辆放弃，不再每帧重试；完成时输出预加载总数与耗时。
+- **烘焙轨道每帧全量扫描与单批次异常清空整帧（R6、R7，中）**：
+  - 新增 `DIRTY_BATCHES`（仅重建被显式标记脏的批次）、`VISIBLE_BATCHES`（仅绘制本帧有可见轨道的批次，`render` 时 0→1 加入并在绘制后清零）、`LIGHT_DIRTY_BAKED`（区块加载标记的待重烘焙轨道）；过期轨道/`UNBAKEABLE`/空批次清理改为每 60 帧一次，光照过期扫描每 20 帧一次（实际重走仍受 0.5 ms / 256 条预算限制），稳态不再每帧遍历 `BAKED` 与全部 `BATCHES`。
+  - `rebuild` 逐批次 `try/catch Throwable`：单个批次重建失败时保留上一份 VBO、清除该批次脏标记并告警一次，不再向外抛出导致本帧其余批次全部不绘制。
+- **车内 AI 乘客下沉（R8，中）**：`RenderVehicles` 生成 AI 乘客站位时脚部 Y 用 `floor.minY + random * ySize`，厚地板（如 1 格高）会把乘客埋进地板；现改为 `floor.maxY`（地板顶面），与骑乘玩家使用的 `floorOrDoorway.maxY` 一致。
+- **单车异常中断全部车辆渲染（R9，中）**：`RenderVehicles.render` 的逐车循环增加整段 `try/catch Throwable`，异常仅跳过该车并限频记录 `WARN`（每车仅首次），其余车辆与随后的 `VehicleCollisions.endFrame()` / `applyKnockback` 继续执行，不再留下过期碰撞盒。
+- **小型站台 / 车站指示牌多行行距（R11，中）**：`SpecialSignPlatformStationRendererBase` 的 `y1` 每行固定加 `largeTextureSize`，而 `small` 模式下贴片高度是 `smallTextureSize`；现按 `textureSize + SMALL_SIGN_PADDING * signSize / dataCount` 步进（`small` 且多行时），各贴片与叠字均匀铺满整块指示牌。
+- **电梯门扫描缓存永不命中（R14，低）**：`RenderVehicleHelper.DoorScanKey` 以每帧新建的 `AABB` 作为 record 字段；`AABB` 重写 `equals` 但未重写 `hashCode`，导致缓存哈希始终不匹配，电梯每帧重跑约 45 格扫描。现键改为 6 个包围盒边界原始 `double` + 位姿，值相等时稳定命中。
+- **动态贴图字体加载并入门生成工作线程（R15，低）**：`loadFonts` 原先在单一 `WorkerThread` 循环中同步读取并解析 4 个 TrueType 字体，期间遮挡剔除与贴图生成全部停顿。现 `reload()` 触发独立守护线程 `MTR-FontPreload` 异步加载字体并发布 `preloadedFonts`；生成任务只检查结果，未就绪时释放该键并下一帧重试，字体加载失败保留 5 秒退避；`reload`/`close` 用代际号使旧加载结果失效。
+- **动态贴图 60 秒逐出后回看显示占位（R17，低）**：`COOLDOWN_TIME` 由 60 秒延长到 180 秒，减少站名牌/PIDS 短暂离开视野后回看时的占位帧。
+- **骑乘插值状态过度剪枝（R18，低）**：`PacketUpdateDynamicData` 每次动态更新用 `HIDDEN_PLAYERS` 删除大部分插值状态，而 AI 乘客不属于车辆骑乘实体，状态每包重新分配。现改由 `RenderVehicles` 每秒按最近 30 秒使用时间清理一次（`RidingPlayerInterpolation#lastUsedMillis`），不再随数据包抖动。
+- **大型网络轨道几何缓存过小（R19，低）**：`RailGeometryCache` 上限由 1024 条 / 200 万 double 提高到 4096 条 / 400 万 double（约 32 MB），手持轨道工具时大型网络不再几乎全部未命中而每帧重跑 `RailMath.render`。
+- **手持工具时每帧 33³ 次方块查询（R20，低）**：`RenderRails` 对玩家周围 16 格内「已连接但未登记」节点的标记扫描改为缓存候选位置：玩家方块位置变化或每 10 帧重扫一次（使用 `MutableBlockPos` 避免每次分配），每帧仅对候选列表重新读取方块并绘制，约 35,937 次/帧的查询与分配降至偶尔一次。
+- **出口名拆分错误（R21，低）**：`DataHelper.splitStationExitName` 原先在字符类别第一次变化处切分，`Exit 1` 会拆成 `E` + `xit 1`。现以开头连续字母（任意大小写）或连续数字作为标识，其余去掉前导空白作为子编号，`A1`、`AB1`、`Exit 1`、`甲1` 等均正确拆分。
+- **长列车跨半视距贯通道缺口（R22，低）**：`RenderVehicles` 的贯通道/护栏绘制条件由 `isWithinHalfRenderDistance` 改为 `isWithinRenderDistance`，车厢在 1/2–1 倍视距区间时与相邻车厢的连接面不再缺失（模型细节 LOD 仍用半视距）。
+- **步行乘客跨视距中途消失（R23，低）**：`RenderPassengers` 的步行段两端区域都在视距外时，新增两区域中心连线到相机的最近点距离判断，仅当线段完全在视距外才剔除，长换乘通道经过视野时乘客不再中途消失。
+- **步行乘客 / 骑乘者过早按半视距消失（R24，低）**：`RenderPassengers` 与 `RenderVehicles` 的最终绘制距离由 `viewDistance * 8` 改为 `viewDistance * 16`，与地形渲染距离一致。
+- **大型列车碰撞注册表溢出（R16，低）**：`VehicleCollisions` 的同时注册车厢上限由 256 提高到 1024，超出 256 节的繁忙车场不再出现无碰撞/无撞击/无法接触上车。
+- **复核确认非缺陷（R4 水平公式、R25）**：R4 的 `textX` 在 `x` 为贴片中心时数学上已居中（详见上条，本版仅将公式显式化并修正垂直方向）；R25 的 `CarBoxTransform` 旋转矩阵按 `Vector.rotateZ → rotateX → rotateY` 逐项推导后与 `xx/xy/xz/yx/yy/yz/zx/zy/zz` 系数完全一致，且 `extent = |R|·half` 正确，未作改动。
+- **保留的已知项（R10）**：`StoredVertexData$StoredVertexConsumer` 未实现 Sodium 的 `VertexBufferWriter` 优化写路径，Sodium 仍会记录一次提示。该路径只用于 Blockbench 模型加载时的一次性静态烘焙（不是每帧绘制），且实现接口需要在 4 个构建目标中引入对应版本的 Sodium 编译依赖；本版未增加该依赖，保留为已知性能提示，不影响正确性。
+- **保留的已知项（R13）**：`RenderStationNameTiled` 的相邻方块长度缓存 TTL 为 1 秒，编辑站名牌后的极短窗口内可能沿用旧长度，下个缓存周期自动修正；移除缓存会让每个平铺站名牌每帧扫描两侧方块，权衡后保留。
+
+本地完成修改文件的 Java 语法（java-parser）与 Stonecutter 1.21.1 / 1.21.4 双目标预处理校验。报告为静态代码审查，本版所有运行时表现（黑轨、站名牌、出口牌、加载卡顿、帧时间改善）未在游戏内实测，由 CI 四目标构建、七平台原生构建与发布验证流程确认编译与打包。
+
 ## 4.1.0-beta-2.yanyang.26 (2026-12-21)
 
 基于 GLM 5.4 审查报告（主模组 27 项、TSC / 网站补充 22 项）的修复版本，TSC `tsc-1.21.x` 分支同步修复（提交 `1eb57b70`）。

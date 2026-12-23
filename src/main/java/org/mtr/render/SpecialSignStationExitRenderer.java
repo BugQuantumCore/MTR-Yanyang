@@ -78,8 +78,11 @@ public final class SpecialSignStationExitRenderer extends SpecialSignRouteStatio
 		final float width1 = FontRenderHelper.render(null, stationExitNameSplit[0], FontRenderOptions.builder().font(font).maxFontSize(textSize).build()).leftFloat();
 		final float width2 = FontRenderHelper.render(null, stationExitNameSplit[1], FontRenderOptions.builder().font(font).maxFontSize(textSize / 2).build()).leftFloat();
 		final float scale = Math.min(1, width / (width1 + width2));
-		final float textX = x + (Math.max(0, width - width1 * scale - width2 * scale) - width) / 2;
-		final float textY = y + height / 2;
+		// x is the horizontal centre of the tile's inner text area (the caller passes
+		// textureStart + tileWidth / 2) and y is its vertical centre. Centre the identifier
+		// plus sub-number pair on x: the total drawn width is (width1 + width2) * scale.
+		final float textX = x - (width1 + width2) * scale / 2;
+		final float textY = y;
 
 		FontRenderHelper.render(matrixStack, stationExitNameSplit[0], FontRenderOptions.builder()
 			.font(font)

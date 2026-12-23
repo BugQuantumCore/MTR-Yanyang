@@ -74,6 +74,17 @@ public class DynamicTextureCache implements IGui {
          */
         private static final long FONT_LOAD_RETRY_DELAY_MILLIS = 5000;
         private volatile long nextFontLoadMillis;
+        /**
+         * Fonts are read and parsed on a dedicated background thread so the single generation
+         * worker never stalls behind font loading (which delayed every pending dynamic texture
+         * and occlusion-culling refresh on the first plate after joining). Generation tasks
+         * only publish the already-loaded array into {@link #fonts}.
+         */
+        private final Object fontPreloadLock = new Object();
+        @Nullable
+        private volatile Font[] preloadedFonts;
+        private volatile long fontPreloadGeneration;
+        private boolean fontPreloadRunning;
 
         private final Object2ObjectLinkedOpenHashMap<String, DynamicResource> dynamicResources = new Object2ObjectLinkedOpenHashMap<>();
         /**
@@ -94,7 +105,7 @@ public class DynamicTextureCache implements IGui {
         public static DynamicTextureCache instance = new DynamicTextureCache();
 
         public static final float LINE_HEIGHT_MULTIPLIER = 1.25F;
-        private static final int COOLDOWN_TIME = 60000; // Images not requested within the last 60 seconds will be unregistered; 10s evicted signage the player had just looked away from, showing blank frames on return
+        private static final int COOLDOWN_TIME = 180000; // Images not requested within the last 3 minutes will be unregistered (60 s still evicted seen signage, showing placeholder frames on return)
         private static final ResourceLocation DEFAULT_BLACK_RESOURCE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/black.png");
         private static final ResourceLocation DEFAULT_WHITE_RESOURCE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/white.png");
         private static final ResourceLocation DEFAULT_TRANSPARENT_RESOURCE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/transparent.png");
@@ -112,7 +123,13 @@ public class DynamicTextureCache implements IGui {
         public synchronized void reload() {
                 fonts = null;
                 nextFontLoadMillis = 0;
+                synchronized (fontPreloadLock) {
+                        fontPreloadGeneration++;
+                        preloadedFonts = null;
+                        fontPreloadRunning = false;
+                }
                 refresh();
+                requestFontPreload();
         }
 
         /**
@@ -534,43 +551,83 @@ public class DynamicTextureCache implements IGui {
                 return lower.startsWith("zh") && (lower.contains("tw") || lower.contains("hk") || lower.contains("mo") || lower.contains("hant"));
         }
 
+        /**
+         * Starts loading the bundled fonts on a daemon background thread. Only one load runs at
+         * a time; results from a superseded reload generation are discarded.
+         */
+        private void requestFontPreload() {
+                final long generation;
+                synchronized (fontPreloadLock) {
+                        if (closed || fonts != null || preloadedFonts != null || fontPreloadRunning || System.currentTimeMillis() < nextFontLoadMillis) {
+                                return;
+                        }
+                        fontPreloadRunning = true;
+                        generation = fontPreloadGeneration;
+                }
+                final Thread thread = new Thread(() -> {
+                        Font[] loaded = null;
+                        try {
+                                loaded = loadFontList();
+                        } catch (Throwable t) {
+                                MTR.LOGGER.error("Failed to preload dynamic text fonts", t);
+                        }
+                        synchronized (fontPreloadLock) {
+                                if (generation == fontPreloadGeneration && loaded != null) {
+                                        preloadedFonts = loaded;
+                                        if (loaded.length == 0) {
+                                                nextFontLoadMillis = System.currentTimeMillis() + FONT_LOAD_RETRY_DELAY_MILLIS;
+                                        }
+                                }
+                                fontPreloadRunning = false;
+                        }
+                }, "MTR-FontPreload");
+                thread.setDaemon(true);
+                thread.start();
+        }
+
+        private Font[] loadFontList() {
+                final ObjectArrayList<Font> list = new ObjectArrayList<>();
+                final Font latinFont = loadBundledFont("font/noto-sans-semibold.ttf", "Noto Sans Semibold");
+                if (latinFont != null) {
+                        list.add(latinFont);
+                }
+                for (final String path : cjkFontPaths()) {
+                        final Font cjkFont = loadBundledFont(path, path);
+                        if (cjkFont != null) {
+                                list.add(cjkFont);
+                        }
+                }
+                return list.toArray(new Font[0]);
+        }
+
         private boolean loadFonts(long requestEpoch) {
                 Font[] loadedFonts = fonts;
                 if (loadedFonts == null) {
-                        if (System.currentTimeMillis() < nextFontLoadMillis) {
-                                return false;
-                        }
-                        // Latin base font, then the CJK fonts in language order (SC before TC by
-                        // default). Each missing one is simply skipped: the bundled SC font
-                        // covers every Simplified character the TC font lacks (们 这 说 场 换 轨 …
-                        // are absent from Noto Serif TC), which used to fall through to the
-                        // platform's composite font — mismatched glyph styles on Windows/macOS
-                        // plates and plain tofu on hosts without a CJK system font.
-                        final ObjectArrayList<Font> list = new ObjectArrayList<>();
-                        final String latin = "font/noto-sans-semibold.ttf";
-                        final Font latinFont = loadBundledFont(latin, "Noto Sans Semibold");
-                        if (latinFont != null) {
-                                list.add(latinFont);
-                        }
-                        for (final String path : cjkFontPaths()) {
-                                final Font cjkFont = loadBundledFont(path, path);
-                                if (cjkFont != null) {
-                                        list.add(cjkFont);
+                        final Font[] preloaded = preloadedFonts;
+                        if (preloaded == null || preloaded.length == 0) {
+                                if (preloaded != null) {
+                                        // Last attempt failed: clear the empty marker once the retry delay
+                                        // elapsed so requestFontPreload starts another attempt.
+                                        if (System.currentTimeMillis() >= nextFontLoadMillis) {
+                                                synchronized (fontPreloadLock) {
+                                                        if (preloadedFonts == preloaded) {
+                                                                preloadedFonts = null;
+                                                        }
+                                                }
+                                        }
                                 }
-                        }
-                        if (list.isEmpty()) {
-                                // Nothing loaded yet: a later generation retries, but not for
-                                // every queued texture on every frame while the files stay bad.
-                                nextFontLoadMillis = System.currentTimeMillis() + FONT_LOAD_RETRY_DELAY_MILLIS;
+                                requestFontPreload();
                                 return false;
                         }
-                        loadedFonts = list.toArray(new Font[0]);
+                        loadedFonts = preloaded;
                 }
                 synchronized (this) {
                         if (closed || requestEpoch != resourceEpoch) {
                                 return false;
                         }
-                        fonts = loadedFonts;
+                        if (fonts == null) {
+                                fonts = loadedFonts;
+                        }
                         return true;
                 }
         }
@@ -641,6 +698,11 @@ public class DynamicTextureCache implements IGui {
         public synchronized void close() {
                 closed = true;
                 resourceEpoch++;
+                synchronized (fontPreloadLock) {
+                        fontPreloadGeneration++;
+                        preloadedFonts = null;
+                        fontPreloadRunning = false;
+                }
                 Runnable registration;
                 while ((registration = resourceRegistryQueue.poll()) != null) {
                         registration.run();
