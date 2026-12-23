@@ -1,9 +1,13 @@
 package org.mtr.block;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
@@ -21,12 +25,33 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 import org.mtr.registry.BlockEntityTypes;
 
+import java.util.List;
+
+/**
+ * Station name entrance sign. {@link #STYLE} cycles through six appearances, all driven by
+ * this single property:
+ * <ul>
+ *   <li>0 / 2 / 4 — short form (logo drawn at half height); 1 / 3 / 5 — tall form (full height)</li>
+ *   <li>0 / 1 — dark-blue plate with white text (the only states that place a plate model)</li>
+ *   <li>2 / 3 — no backing plate, black text</li>
+ *   <li>4 / 5 — no backing plate, white text</li>
+ * </ul>
+ * States 2–5 intentionally resolve to the air model through {@code station_name_entrance.json};
+ * they are not missing models. The appearance does not use {@link BlockStationNameBase#COLOR}
+ * or the station colour, so the block entity colour is always plain white.
+ */
 public class BlockStationNameEntrance extends BlockStationNameBase implements IBlock {
 
 	public static final IntegerProperty STYLE = IntegerProperty.create("propagate_property", 0, 5);
 
 	public BlockStationNameEntrance(BlockBehaviour.Properties blockSettings) {
 		super(blockSettings);
+	}
+
+	@Override
+	public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltip, TooltipFlag options) {
+		// The base "colour and text depend on the station" tooltip does not apply: the
+		// entrance appearance is chosen entirely by STYLE.
 	}
 
 	@Override
@@ -94,11 +119,9 @@ public class BlockStationNameEntrance extends BlockStationNameBase implements IB
 
 		@Override
 		public int getColor(BlockState state) {
-			return switch (IBlock.getStatePropertySafe(state, BlockStationNameBase.COLOR)) {
-				case 1 -> ARGB_LIGHT_GRAY;
-				case 2 -> ARGB_BLACK;
-				default -> ARGB_WHITE;
-			};
+			// Entrance signs select their white/black text appearance through STYLE; they have
+			// no COLOR block-state property and are not tinted by the station colour.
+			return ARGB_WHITE;
 		}
 	}
 }

@@ -63,12 +63,14 @@ public class RenderStationNameTiled<T extends BlockStationNameBase.BlockEntityBa
 		}
 		final long key = pos.asLong();
 		final long now = System.currentTimeMillis();
+		final Direction facing = IBlock.getStatePropertySafe(world, pos, BlockStateProperties.HORIZONTAL_FACING);
+		final Block thisBlock = world.getBlockState(pos).getBlock();
 		final CachedLengths cached = LENGTH_CACHE.get(key);
-		if (cached != null && now < cached.expiresAt()) {
+		if (cached != null && now < cached.expiresAt() && isLengthValid(world, pos, thisBlock, facing, false, cached.left()) && isLengthValid(world, pos, thisBlock, facing, true, cached.right())) {
 			return new int[]{cached.left(), cached.right()};
 		}
-		final int left = getLength(world, pos, false);
-		final int right = getLength(world, pos, true);
+		final int left = getLength(world, pos, thisBlock, facing, false);
+		final int right = getLength(world, pos, thisBlock, facing, true);
 		if (LENGTH_CACHE.size() > 512) {
 			LENGTH_CACHE.clear();
 		}
@@ -76,10 +78,22 @@ public class RenderStationNameTiled<T extends BlockStationNameBase.BlockEntityBa
 		return new int[]{left, right};
 	}
 
-	private int getLength(Level world, BlockPos pos, boolean lookRight) {
-		final Direction facing = IBlock.getStatePropertySafe(world, pos, BlockStateProperties.HORIZONTAL_FACING);
-		final Block thisBlock = world.getBlockState(pos).getBlock();
+	/**
+	 * O(1) boundary check for a cached chain length: the last cell counted must still be
+	 * the same block and the next cell must still be something else. Any adjacent placement
+	 * or removal therefore invalidates the cache immediately instead of leaving a stale
+	 * length for up to {@value #LENGTH_CACHE_MILLIS} ms.
+	 */
+	private static boolean isLengthValid(Level world, BlockPos pos, Block thisBlock, Direction facing, boolean lookRight, int length) {
+		if (length < 1 || world.getBlockState(pos).getBlock() != thisBlock) {
+			return false;
+		}
+		final Direction direction = lookRight ? facing.getClockWise() : facing.getCounterClockWise();
+		return world.getBlockState(pos.relative(direction, length - 1)).getBlock() == thisBlock
+				&& world.getBlockState(pos.relative(direction, length)).getBlock() != thisBlock;
+	}
 
+	private int getLength(Level world, BlockPos pos, Block thisBlock, Direction facing, boolean lookRight) {
 		int length = 1;
 		while (true) {
 			final Block checkBlock = world.getBlockState(pos.relative(lookRight ? facing.getClockWise() : facing.getCounterClockWise(), length)).getBlock();

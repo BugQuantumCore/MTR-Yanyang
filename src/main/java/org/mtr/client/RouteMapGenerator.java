@@ -209,19 +209,38 @@ public class RouteMapGenerator implements IGui {
 
 		try {
 			final int size = scale * 2;
-			final int width = Math.round(size * aspectRatio);
+			final int width = Math.max(size, Math.round(size * aspectRatio));
 			final int padding = scale / 16;
+
+			// A single-block tall entrance has aspectRatio 1 (square texture): a full-size
+			// logo occupies the whole width, leaving width - size - padding <= 0 for the
+			// station name and producing an empty text raster (only the logo was drawn).
+			// In that case shrink the logo to half width/height and centre it vertically so
+			// the name still gets the other half of the plate.
+			int logoWidth = size;
+			int logoHeight = size;
+			int logoY = 0;
+			if (width - logoWidth - padding <= 0) {
+				logoWidth = Math.max(1, width / 2);
+				logoHeight = logoWidth;
+				logoY = (size - logoHeight) / 2;
+			}
+			final int maxTextWidth = width - logoWidth - padding;
+			if (maxTextWidth <= 0) {
+				return null;
+			}
+
 			final int[] dimensions = new int[2];
-			final byte[] pixels = DynamicTextureCache.instance.getTextPixels(stationName, dimensions, width - size - padding, size - padding * 2, fontSizeBig * 3, fontSizeSmall * 3, padding, HorizontalAlignment.LEFT);
-			final int xOffset = (width - dimensions[0] - size) / 2;
-			// The entrance plate is the dark-blue block texture; black text on it was
-			// low-contrast. Ensure the drawn glyph colour contrasts with the dark plate.
-			final int entranceTextColor = ensureContrastingTextColor(textColor, ARGB_BLACK | 0x25324D);
-			final int fakeBackgroundColor = (entranceTextColor & RGB_WHITE) == 0 ? entranceTextColor + 0x010101 : 0;
+			final byte[] pixels = DynamicTextureCache.instance.getTextPixels(stationName, dimensions, maxTextWidth, size - padding * 2, fontSizeBig * 3, fontSizeSmall * 3, padding, HorizontalAlignment.LEFT);
+			final int xOffset = Math.max(0, (width - dimensions[0] - logoWidth) / 2);
+			// STYLE 2/3 are the transparent, black-text appearance (no backing plate); they
+			// must keep black glyphs. The near-black temporary fill is cleared to transparent
+			// afterwards, leaving only the glyph alpha.
+			final int fakeBackgroundColor = textColor == ARGB_BLACK ? textColor + 0x010101 : 0;
 
 			final NativeImage nativeImage = new NativeImage(NativeImage.Format.RGBA, width, size, false);
-			drawResource(nativeImage, LOGO_RESOURCE, xOffset, 0, size, size, false, 0, 1, 0, true);
-			drawString(nativeImage, pixels, size + xOffset, size / 2, dimensions, HorizontalAlignment.LEFT, VerticalAlignment.CENTER, fakeBackgroundColor, entranceTextColor, false);
+			drawResource(nativeImage, LOGO_RESOURCE, xOffset, logoY, logoWidth, logoHeight, false, 0, 1, 0, true);
+			drawString(nativeImage, pixels, logoWidth + xOffset, size / 2, dimensions, HorizontalAlignment.LEFT, VerticalAlignment.CENTER, fakeBackgroundColor, textColor, false);
 			clearColor(nativeImage, fakeBackgroundColor);
 
 			return nativeImage;
