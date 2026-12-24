@@ -17,8 +17,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -59,15 +60,18 @@ public class CustomResourceLoader {
         public static final String DEFAULT_LIFT_TRANSPARENT_ID = "default_transparent";
 
         /**
-         * Shared, thread-safe cache of resource-pack file contents keyed by the resource's
+         * Shared, thread-safe LRU cache of resource-pack file contents keyed by the resource's
          * full string identifier. Reads happen from both the main thread (during
          * {@link #reload()}) and from worker threads (during deferred OBJ / Blockbench
-         * parsing). Kept unbounded for the lifetime of the JVM — see
-         * {@code docs/PERFORMANCE.md} §1.1 and §1.4 for the planned move to a bounded
-         * byte-array cache. The {@link MTR#randomString()}-free namespace means duplicate
-         * fetches always return identical content.
+         * parsing). Bounded by entry count and total characters so a large pack (hundreds of
+         * vehicles' OBJ/MTL/JSON text) cannot pin hundreds of megabytes in the old generation
+         * for the whole session — the previous unbounded ConcurrentHashMap was a major
+         * amplifier of full-GC pauses. Evicted resources are simply re-read on the next miss.
          */
-        private static final ConcurrentMap<String, String> RESOURCE_CACHE = new ConcurrentHashMap<>();
+        private static final long RESOURCE_CACHE_MAX_CHARS = 8L * 1024 * 1024;
+        private static final int RESOURCE_CACHE_MAX_ENTRIES = 2048;
+        private static final LinkedHashMap<String, String> RESOURCE_CACHE = new LinkedHashMap<>(256, 0.75F, true);
+        private static long resourceCacheChars;
         private static final Object2ObjectAVLTreeMap<TransportMode, ObjectArrayList<VehicleResource>> VEHICLES = new Object2ObjectAVLTreeMap<>();
         private static final Object2ObjectAVLTreeMap<TransportMode, Object2ObjectAVLTreeMap<String, ObjectBooleanImmutablePair<VehicleResource>>> VEHICLES_CACHE = new Object2ObjectAVLTreeMap<>();
         private static final Object2ObjectAVLTreeMap<TransportMode, Object2ObjectAVLTreeMap<String, Object2ObjectAVLTreeMap<String, ObjectArrayList<String>>>> VEHICLES_TAGS = new Object2ObjectAVLTreeMap<>();
@@ -157,7 +161,10 @@ public class CustomResourceLoader {
         org.mtr.render.BakedRailRenderer.invalidate();
                 MINECRAFT_MODEL_RESOURCES.clear();
                 MINECRAFT_TEXTURE_RESOURCES.clear();
-                RESOURCE_CACHE.clear();
+                synchronized (RESOURCE_CACHE) {
+                        RESOURCE_CACHE.clear();
+                        resourceCacheChars = 0;
+                }
                 VEHICLES.forEach((transportMode, vehicleResources) -> vehicleResources.clear());
                 VEHICLES_CACHE.forEach((transportMode, vehicleResourcesCache) -> vehicleResourcesCache.clear());
                 VEHICLES_TAGS.forEach((transportMode, vehicleResourcesCache) -> vehicleResourcesCache.clear());
@@ -523,20 +530,43 @@ public class CustomResourceLoader {
 
         private static String readResource(ResourceLocation identifier) {
                 final String identifierString = identifier.toString();
-                // computeIfAbsent guarantees a single resource fetch per key even when multiple
-                // worker threads request the same file concurrently (e.g. several vehicles sharing
-                // an MTL or texture during async OBJ parsing).
-                return RESOURCE_CACHE.computeIfAbsent(identifierString, key -> {
-                        if (Keys.DEBUG) {
-                                try (final InputStream inputStream = Files.newInputStream(Minecraft.getInstance().gameDirectory.toPath().resolve("../src/main/resources/assets").resolve(identifier.getNamespace()).resolve(identifier.getPath()), StandardOpenOption.READ)) {
-                                        return IOUtils.toString(inputStream, StandardCharsets.UTF_8);
-                                } catch (Exception e) {
-                                        MTR.LOGGER.error("Failed to read debug-mode resource [{}] from the development source tree", key, e);
-                                        return "";
-                                }
-                        } else {
-                                return ResourceManagerHelper.readResource(identifier);
+                synchronized (RESOURCE_CACHE) {
+                        final String cached = RESOURCE_CACHE.get(identifierString);
+                        if (cached != null) {
+                                return cached;
                         }
-                });
+                }
+                // Read outside the lock so parallel workers can decompress different resources
+                // at the same time; a rare duplicate read of the same shared MTL is harmless.
+                final String loaded;
+                if (Keys.DEBUG) {
+                        try (final InputStream inputStream = Files.newInputStream(Minecraft.getInstance().gameDirectory.toPath().resolve("../src/main/resources/assets").resolve(identifier.getNamespace()).resolve(identifier.getPath()), StandardOpenOption.READ)) {
+                                loaded = IOUtils.toString(inputStream, StandardCharsets.UTF_8);
+                        } catch (Exception e) {
+                                MTR.LOGGER.error("Failed to read debug-mode resource [{}] from the development source tree", identifierString, e);
+                                return "";
+                        }
+                } else {
+                        loaded = ResourceManagerHelper.readResource(identifier);
+                }
+                if (loaded.length() > RESOURCE_CACHE_MAX_CHARS) {
+                        // Never let one giant file evict the whole cache; it is returned directly.
+                        return loaded;
+                }
+                synchronized (RESOURCE_CACHE) {
+                        final String existing = RESOURCE_CACHE.get(identifierString);
+                        if (existing != null) {
+                                return existing;
+                        }
+                        RESOURCE_CACHE.put(identifierString, loaded);
+                        resourceCacheChars += loaded.length();
+                        final Iterator<Map.Entry<String, String>> iterator = RESOURCE_CACHE.entrySet().iterator();
+                        while ((resourceCacheChars > RESOURCE_CACHE_MAX_CHARS || RESOURCE_CACHE.size() > RESOURCE_CACHE_MAX_ENTRIES) && iterator.hasNext()) {
+                                final Map.Entry<String, String> oldest = iterator.next();
+                                resourceCacheChars -= oldest.getValue().length();
+                                iterator.remove();
+                        }
+                }
+                return loaded;
         }
 }

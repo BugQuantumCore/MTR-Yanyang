@@ -2,6 +2,25 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.28 (2026-12-24)
+
+基于《MTR-Yanyang 1.21.x + tsc-1.21.x 全量复审报告（手动驾驶与 20 秒卡顿）》修复。报告新增 13 项（MD1–MD6、GC1–GC7）；本版修复 MD1–MD6、GC2/GC4/GC5 并进一步降低 R20 节点扫描频率，其余条目逐一复核说明。
+
+- **手动驾驶：登车时立即发送初始上车包（MD1/MD6，高）**：`VehicleRidingMovement.startRiding` 在设置 `ridingVehicleId` 之后才判断 `if (ridingVehicleId == 0) sendUpdate(false)`，真实车辆/电梯 ID 永不为 0，初始包从未发出。现在仅在新登车或换车厢时发送一次初始包；同步刷新 `isHoldingDriverKey` 并重置按键计数，登车时即携带正确的 `isDriver` 标志；`sendUpdate` 在本地玩家为 null 的过渡帧跳过，避免产生空 `ridingEntities` 被服务端拒绝（MD5）。
+- **手动驾驶：服务端首次上车校验放宽并支持重试（MD2/MD3，高/中）**：首个驾驶包被拒的另一个来源是线程化模拟时 `simulator.run` 的 250 ms 等待：模拟器线程在路径计算/保存/GC 后短暂繁忙即超时。等待上限提高到 1000 ms，并保留基于真实车辆位置（允许整列车长度）与电梯楼层位置的校验；同时客户端在骑乘期间每秒重发一次骑乘状态（`RIDING_RESYNC_INTERVAL_MILLIS`），瞬时超时后下一包即可完成注册，不再永久丢失司机状态。仍保留防止任意位置伪造上车/切换 `noPhysics` 的校验。
+- **手动驾驶：无权限时给出提示（MD4，中）**：持钥匙按加速/制动但无法驾驶时，不再静默无反应：钥匙车厂不匹配/过期提示 `gui.mtr.driver_key_invalid`，钥匙无驾驶权限提示 `gui.mtr.driver_key_cannot_drive`，车辆资源未启用人工驾驶提示 `gui.mtr.manual_driving_disabled`（3 秒节流，新增中英文翻译）。
+- **20 秒卡顿 / Full GC：资源文本缓存改为有界 LRU（GC2，高）**：`CustomResourceLoader.RESOURCE_CACHE` 原为 `ConcurrentHashMap`，重载期间把全部 OBJ/MTL/JSON 文本以 `String` 常驻老年代（586 辆车场景可达数百 MB），显著放大 JCM 原生分配触发的 Full GC 停顿。现改为同步 `LinkedHashMap` 访问序 LRU：总字符数上限 8M（约 16 MB UTF-16）或 2048 条目；单文件超过上限时直接返回不缓存；重载时清空并重置计数；淘汰后按需重新读取，不改变解析结果。日志中的 `jvm_gc_ms_delta=18422` 的直接触发源仍是第三方 JCM 原生脚本 `wr2a03`（171 MiB 上传/单次 177 MiB 分配），建议按报告先禁用 JCM 隔离；MTR 侧通过限制自身老年代占用降低被放大的停顿。
+- **数据轮询与分包缓冲边界（GC4/GC5，中）**：移动/加载区块触发的 `PacketRequestData` 全量 ID 轮询间隔由 500 ms 调整为 2000 ms，减少大网络下持续的 JSON/分包缓冲分配（数据变更仍由服务端广播包即时推送）；分包重组上限适度收紧：每 scope 待重组包 32→8、全局待重组包 256→128、每 scope 缓冲 256→192 MiB、全局缓冲 768→512 MiB；单逻辑包分片上限仍保持 8192（约 256 MiB），大网络数据不被截断。
+- **其他核对与保留项**：
+  - **GC1/GC3**：JCM `wr2a03` 的原生分配/上传是本次 18.4 秒 GC 的直接触发点（第三方 mod，非 MTR 代码）；模型顶点流与 emitter 回调仍被光照变体/Radiance 捕获路径复用（`NewOptimizedModel#capturedVertices`），本版未强行释放，避免破坏纯 GL 光照变体与捕获重放；资源文本缓存的限制（GC2）是 MTR 侧主要可削减的老年代来源。
+  - **H2**：复核 `MapTileResource` 已在 yanyang.26 起改为增量生成（每次 `getTile` 最多推进 4 列，`CachedFileResource#isGenerationPending` 续跑），不再一次同步执行 256×257 次世界查询；本版未再改动。
+  - **R20**：手持轨道工具的异常节点候选扫描已在 yanyang.27 改为「候选位置缓存 + 每 10 帧重扫 + MutableBlockPos」，本版进一步放宽到每 20 帧重扫，不再每帧 33³ 次查询/分配。
+  - **R10**：`StoredVertexData$StoredVertexConsumer` 未实现 Sodium `VertexBufferWriter` 仍已知保留（仅 Blockbench 静态烘焙一次性路径，实现需在四个构建目标引入 Sodium 编译依赖）。
+  - **L2/L3/L5/L6**：`findDepot` 已有方块位置缓存、`RailActionModule` 已按 tick 合并广播、`LoopingSoundInstance` 已支持 `stopped` 与重启；`PassengerSkinManager` 在线皮肤默认值保持原行为（可通过配置 `onlineSkins` 关闭，`MAX_ONLINE_NAMES=64`），本版未改动默认隐私/网络策略。
+  - **TSC S7/S9/S11**：S11 已在 `Siding#initVehiclePositions` 逐车 try/catch 隔离（`Simulator` 仅调用该方法）；S7（实体×全客户端扫描）与 S9（立即部署整日快进）属于既有架构调整项，仍按 yanyang.27 说明保留。
+
+本地完成修改文件的 Java 语法（java-parser）与 Stonecutter 1.21.1 / 1.21.4 双目标预处理校验；手动驾驶与 GC 的运行时表现未在游戏内实测，由 CI 四目标构建、七平台原生构建与发布校验确认编译与打包。
+
 ## 4.1.0-beta-2.yanyang.27 (2026-12-23)
 
 基于 GLM《MTR-Yanyang 1.21.x 渲染代码复审报告》（R1–R26，含 `latest (7).log` 分析）的修复版本。报告共 26 项（高 4、中 8、低 14），本版修复 23 项（R4 同时修正了文字垂直居中），复核确认 1 项非缺陷（R25），2 项（R10、R13）保留为已知项。

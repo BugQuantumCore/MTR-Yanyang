@@ -407,7 +407,7 @@ public final class MTRClient {
                         BlockTrainAnnouncer.processQueue();
                         ResourcePackCreatorOperationServlet.tick(millisElapsed);
 
-                        // If player is moving, send a request every 0.5 seconds to the server to fetch any new nearby data
+                        // If player is moving/loading chunks, send a request every 2 seconds to the server to fetch any new nearby data (polling all known IDs every 0.5 s churned large JSON buffers)
                         final LocalPlayer clientPlayerEntity = Minecraft.getInstance().player;
                         if (clientPlayerEntity != null && lastUpdatePacketMillis > 0 && getGameMillis() > lastUpdatePacketMillis) {
                                 final DataRequest dataRequest = new DataRequest(clientPlayerEntity.getUUID(), MTR.blockPosToPosition(Minecraft.getInstance().gameRenderer.getMainCamera().getBlockPosition()), (int) Minecraft.getInstance().levelRenderer.getLastViewDistance() * 16L);
@@ -427,7 +427,7 @@ public final class MTRClient {
 
                 EventRegistryClient.registerChunkLoad((clientWorld, chunk) -> {
                         if (lastUpdatePacketMillis == 0) {
-                                lastUpdatePacketMillis = getGameMillis() + 500;
+                                lastUpdatePacketMillis = getGameMillis() + 2000;
                         }
                         // Map tiles are generated incrementally by MapTileResource when the map UI
                         // actually requests them; requesting a 256x256 tile synchronously from the

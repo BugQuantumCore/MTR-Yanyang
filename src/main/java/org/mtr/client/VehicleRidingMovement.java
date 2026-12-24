@@ -4,6 +4,7 @@ import gg.essential.universal.UMinecraft;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
@@ -12,6 +13,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTRClient;
 import org.mtr.core.tool.Utilities;
+import org.mtr.data.VehicleExtension;
 import org.mtr.generated.lang.TranslationProvider;
 import org.mtr.item.ItemDepotDriverKey;
 import org.mtr.item.ItemDriverKey;
@@ -61,6 +63,10 @@ public class VehicleRidingMovement {
 	private static int pressingDoorsTicks = 0;
 	private static int pressingAtoTicks = 0;
 	private static int doorOverrideTicks;
+	private static long lastRidingUpdateMillis;
+	private static long lastDriveHintMillis;
+	private static final long RIDING_RESYNC_INTERVAL_MILLIS = 1000;
+	private static final long DRIVE_HINT_COOLDOWN_MILLIS = 3000;
 
 	public static final int SEND_UPDATE_FREQUENCY = 1000;
 	private static final float VEHICLE_WALKING_SPEED_MULTIPLIER = 0.005F;
@@ -90,7 +96,10 @@ public class VehicleRidingMovement {
 
 	public static void tick() {
 		final Minecraft minecraftClient = Minecraft.getInstance();
-		final ItemDriverKey driverKey = getValidHoldingKey(ridingDepotId);
+		// Only a key matching the vehicle currently being ridden can drive it. While not
+		// riding, no key state is considered so the first press after boarding is always
+		// seen as a fresh press (and never carries over counts from walking around).
+		final ItemDriverKey driverKey = ridingVehicleId == 0 ? null : getValidHoldingKey(ridingDepotId);
 
 		if (!renderPaused) {
 			if (ridingVehicleCooldown < RIDING_COOLDOWN && shiftHoldingTicks < SHIFT_ACTIVATE_TICKS) {
@@ -118,9 +127,16 @@ public class VehicleRidingMovement {
 		pressingDoorsTicks = isHoldingDriverKeyNew && driverKey.canOpenDoors && KeyBindings.TRAIN_TOGGLE_DOORS.isDown() ? pressingDoorsTicks + 1 : 0;
 		pressingAtoTicks = isHoldingDriverKeyNew && driverKey.canDrive && KeyBindings.TRAIN_TOGGLE_DOORS.isDown() ? pressingAtoTicks + 1 : 0;
 
-		if (sendPositionUpdateTime > 0 && sendPositionUpdateTime <= System.currentTimeMillis() || isHoldingDriverKeyNew != isHoldingDriverKey || pressingAccelerateTicks == 1 || pressingBrakeTicks == 1 || pressingDoorsTicks == 1 || pressingAtoTicks == 1 || doorOverrideTicks == 1) {
+		final long nowMillis = System.currentTimeMillis();
+		if (sendPositionUpdateTime > 0 && sendPositionUpdateTime <= nowMillis || isHoldingDriverKeyNew != isHoldingDriverKey || pressingAccelerateTicks == 1 || pressingBrakeTicks == 1 || pressingDoorsTicks == 1 || pressingAtoTicks == 1 || doorOverrideTicks == 1 || ridingVehicleId != 0 && nowMillis - lastRidingUpdateMillis >= RIDING_RESYNC_INTERVAL_MILLIS) {
 			isHoldingDriverKey = isHoldingDriverKeyNew;
 			sendUpdate(false);
+		}
+
+		// Explain the two silent manual-driving gates (wrong/non-driving key, or a vehicle
+		// whose resource disables manual driving) when the player tries to accelerate/brake.
+		if (ridingVehicleId != 0 && (KeyBindings.TRAIN_ACCELERATE.isDown() || KeyBindings.TRAIN_BRAKE.isDown())) {
+			showDriveHintIfNeeded(driverKey);
 		}
 
 		if (doorOverrideTicks > 0) {
@@ -152,6 +168,7 @@ public class VehicleRidingMovement {
 		if (canMountOn(vehicleId)) {
 			for (final AABB floorOrDoorway : openFloorsAndDoorways) {
 				if (RenderVehicleHelper.boxContains(floorOrDoorway, x, y, z)) {
+					final boolean newlyMounted = ridingVehicleId != vehicleId || ridingVehicleCarNumber != carNumber;
 					ridingDepotId = depotId;
 					ridingSidingId = sidingId;
 					ridingVehicleId = vehicleId;
@@ -164,7 +181,17 @@ public class VehicleRidingMovement {
 					ridingPositionCache = null;
 					ridingYawDifference = null;
 					previousVehicleYaw = yaw;
-					if (ridingVehicleId == 0) {
+					if (newlyMounted) {
+						// Send the initial boarding packet immediately (this condition used to be
+						// ridingVehicleId == 0, which is never true after assigning a real vehicle
+						// or lift id, so the server never learned about the new rider until the
+						// first throttle packet — and that one could fail the boarding check).
+						isHoldingDriverKey = getValidHoldingKey(depotId) != null;
+						pressingAccelerateTicks = 0;
+						pressingBrakeTicks = 0;
+						pressingDoorsTicks = 0;
+						pressingAtoTicks = 0;
+						doorOverrideTicks = 0;
 						sendUpdate(false);
 					}
 				}
@@ -183,6 +210,8 @@ public class VehicleRidingMovement {
 		ridingDepotId = 0;
 		ridingSidingId = 0;
 		ridingVehicleId = 0;
+		isHoldingDriverKey = false;
+		lastRidingUpdateMillis = 0;
 	}
 
 	/**
@@ -456,9 +485,41 @@ public class VehicleRidingMovement {
 	}
 
 	private static void sendUpdate(boolean dismount) {
-		if (ridingVehicleId != 0) {
+		// A null local player (screen transition / world switch) would make the packet carry
+		// an empty ridingEntities array, which the server rejects; skip that transition frame
+		// and let the periodic resync send the state once the player exists again.
+		if (ridingVehicleId != 0 && Minecraft.getInstance().player != null) {
 			RegistryClient.sendPacketToServer(PacketUpdateVehicleRidingEntities.create(ridingSidingId, ridingVehicleId, dismount ? -1 : ridingVehicleCarNumber, ridingVehicleX, ridingVehicleY, ridingVehicleZ, isOnGangway, isHoldingDriverKey, pressingAccelerateTicks == 1, pressingBrakeTicks == 1, pressingDoorsTicks == 1, pressingAtoTicks == 1, doorOverrideTicks > 1));
+			lastRidingUpdateMillis = System.currentTimeMillis();
 			sendPositionUpdateTime = 0;
+		}
+	}
+
+	private static void showDriveHintIfNeeded(@Nullable ItemDriverKey driverKey) {
+		final Minecraft minecraftClient = Minecraft.getInstance();
+		final LocalPlayer clientPlayerEntity = minecraftClient.player;
+		if (clientPlayerEntity == null || System.currentTimeMillis() - lastDriveHintMillis < DRIVE_HINT_COOLDOWN_MILLIS) {
+			return;
+		}
+		final boolean holdingDriverKey = clientPlayerEntity.getMainHandItem().getItem() instanceof ItemDriverKey || clientPlayerEntity.getOffhandItem().getItem() instanceof ItemDriverKey;
+		if (!holdingDriverKey) {
+			return;
+		}
+		if (driverKey != null && driverKey.canDrive) {
+			VehicleExtension ridingVehicle = null;
+			for (final VehicleExtension vehicle : MinecraftClientData.getInstance().vehicles) {
+				if (vehicle.getId() == ridingVehicleId) {
+					ridingVehicle = vehicle;
+					break;
+				}
+			}
+			if (ridingVehicle != null && !ridingVehicle.vehicleExtraData.getIsManualAllowed()) {
+				lastDriveHintMillis = System.currentTimeMillis();
+				clientPlayerEntity.displayClientMessage(Component.translatable("gui.mtr.manual_driving_disabled"), true);
+			}
+		} else {
+			lastDriveHintMillis = System.currentTimeMillis();
+			clientPlayerEntity.displayClientMessage(Component.translatable(driverKey == null ? "gui.mtr.driver_key_invalid" : "gui.mtr.driver_key_cannot_drive"), true);
 		}
 	}
 

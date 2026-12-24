@@ -429,9 +429,10 @@ public final class MTR {
                                 // are safe to read while handling the packet.
                                 return isNearVehicleOrLift(simulator, serverPlayerEntity, sidingId, vehicleId, maxDistance);
                         }
-                        // Threaded simulation: hop onto the simulator thread and wait briefly for
-                        // the answer. The initial boarding packet is a one-off event, so the short
-                        // wait is not on a hot path.
+                        // Threaded simulation: hop onto the simulator thread and wait for the
+                        // answer. A 1 s bound tolerates a busy tick / path generation; the client
+                        // also resends its riding state once per second while riding, so a
+                        // transient timeout retries instead of losing the boarding state.
                         final boolean[] result = {false};
                         final CountDownLatch latch = new CountDownLatch(1);
                         simulator.run(() -> {
@@ -442,7 +443,7 @@ public final class MTR {
                                 }
                         });
                         try {
-                                return latch.await(250, TimeUnit.MILLISECONDS) && result[0];
+                                return latch.await(1000, TimeUnit.MILLISECONDS) && result[0];
                         } catch (InterruptedException e) {
                                 Thread.currentThread().interrupt();
                                 return false;

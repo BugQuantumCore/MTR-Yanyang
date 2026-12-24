@@ -67,7 +67,7 @@ public final class RenderRails implements IGui {
         private static final ResourceLocation ONE_WAY_RAIL_ARROW_TEXTURE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/one_way_rail_arrow.png");
         private static final ResourceLocation WHITE_TEXTURE = ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, "textures/block/white.png");
         private static final int INVALID_NODE_CHECK_RADIUS = 16;
-        private static final int INVALID_NODE_RESCAN_INTERVAL = 10;
+        private static final int INVALID_NODE_RESCAN_INTERVAL = 20;
         private static final ObjectArrayList<BlockPos> invalidNodeCache = new ObjectArrayList<>();
         private static final BlockPos.MutableBlockPos INVALID_NODE_SCAN_POS = new BlockPos.MutableBlockPos();
         private static long invalidNodeScanCounter;

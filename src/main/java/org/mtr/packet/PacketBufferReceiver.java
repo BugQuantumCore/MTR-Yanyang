@@ -13,10 +13,10 @@ public final class PacketBufferReceiver {
 
 	/** 8192 * ~32 KiB = ~256 MiB maximum logical message. */
 	static final int MAX_CHUNKS = 8192;
-	private static final int MAX_PENDING_PACKETS = 256;
-	private static final int MAX_PENDING_PER_SCOPE = 32;
-	private static final long MAX_BUFFERED_BYTES = 768L * 1024 * 1024;
-	private static final long MAX_BUFFERED_PER_SCOPE = 256L * 1024 * 1024;
+	private static final int MAX_PENDING_PACKETS = 128;
+	private static final int MAX_PENDING_PER_SCOPE = 8;
+	private static final long MAX_BUFFERED_BYTES = 512L * 1024 * 1024;
+	private static final long MAX_BUFFERED_PER_SCOPE = 192L * 1024 * 1024;
 	private static final long ASSEMBLY_TIMEOUT_NANOS = 60_000_000_000L;
 	private static final Object DEFAULT_SCOPE = new Object();
 	private static final Map<PacketKey, PacketBufferReceiver> RECEIVED_PACKETS = new LinkedHashMap<>();

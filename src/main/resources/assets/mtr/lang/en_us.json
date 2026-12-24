@@ -829,5 +829,8 @@
   "options.mtr.java_cpp_communication_method.shared_memory": "Shared Memory",
   "options.mtr.java_cpp_communication_method.shared_memory.description": "High performance, with a small chance of stability issues",
   "options.mtr.java_cpp_communication_method.panama_ffm": "Panama FFM",
-  "options.mtr.java_cpp_communication_method.panama_ffm.description": "Good performance, requires JDK 22 or later"
+  "options.mtr.java_cpp_communication_method.panama_ffm.description": "Good performance, requires JDK 22 or later",
+  "gui.mtr.manual_driving_disabled": "Manual driving is disabled for this vehicle",
+  "gui.mtr.driver_key_invalid": "This driver key is not valid for this vehicle",
+  "gui.mtr.driver_key_cannot_drive": "This key cannot be used to drive"
 }

@@ -5,5 +5,8 @@
   "options.mtr.java_cpp_communication_method.panama_ffm": "Panama FFM",
   "options.mtr.java_cpp_communication_method.panama_ffm.description": "性能较好，需 JDK 22 以上",
   "gui.mtr.rail_shape_cubic_parabola": "三次抛物线缓和曲线",
-  "gui.mtr.rail_shape_half_wave_sine": "半波正弦缓和曲线"
+  "gui.mtr.rail_shape_half_wave_sine": "半波正弦缓和曲线",
+  "gui.mtr.manual_driving_disabled": "该车辆未启用手动驾驶",
+  "gui.mtr.driver_key_invalid": "该司机钥匙与车辆所在车厂不匹配或已过期",
+  "gui.mtr.driver_key_cannot_drive": "该钥匙没有驾驶权限"
 }
