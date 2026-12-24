@@ -1,8 +1,8 @@
 {
-  "run_id": "51356857261",
-  "source_sha": "3dbc4c095c44e755571cb2d780c92cf6178d1890",
-  "tag": "4.1.0-beta-2.yanyang.27",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.27 — 渲染复审修复：黑轨/光照、站名牌对比度、出站口排版、延迟预加载与烘焙扫描（含入口牌与司机钥匙修订）",
+  "run_id": "51557930259",
+  "source_sha": "9b6a8dbe81e82d036433c24131d90b57d72658ee",
+  "tag": "4.1.0-beta-2.yanyang.28",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.28 — 手动驾驶修复与资源缓存/GC 优化",
   "notes_file": "notes.md",
   "prerelease": false
 }
