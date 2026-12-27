@@ -79,14 +79,22 @@ public final class Home extends HomeSchema {
 				adjustments++;
 			}
 
-			passengers.forEach(passenger -> {
+			final boolean hasClients = !simulator.clients.isEmpty();
+			// A passenger is still ticked when no dashboard/client is connected; only the
+			// area-of-interest broadcast loop is skipped in that case. With clients connected,
+			// the dense per-passenger scan is unavoidable (passengers move between homes,
+			// platforms and vehicles), but avoid allocating a lambda/iterator per passenger.
+			for (int i = 0; i < passengers.size(); i++) {
+				final Passenger passenger = passengers.get(i);
 				final boolean dirty = passenger.tick(this, simulator);
-				simulator.clients.forEach(client -> {
-					if (passenger.closeTo(client.getPosition(), client.getUpdateRadius())) {
-						client.update(passenger, dirty);
+				if (hasClients) {
+					for (final Client client : simulator.clients) {
+						if (passenger.closeTo(client.getPosition(), client.getUpdateRadius())) {
+							client.update(passenger, dirty);
+						}
 					}
-				});
-			});
+				}
+			}
 		}
 	}
 

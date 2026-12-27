@@ -338,6 +338,10 @@ public final class Passenger extends PassengerSchema {
 		return vehicleId;
 	}
 
+	public long getSidingId() {
+		return sidingId;
+	}
+
 	public long getVehicleCarNumber() {
 		return vehicleCarNumber;
 	}

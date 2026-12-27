@@ -84,6 +84,9 @@ public class Simulator extends Data implements Utilities {
 	private final Consumer<Settings> writeSettings;
 	private final MessageQueue<Runnable> queuedRuns = new MessageQueue<>();
 	private final ObjectImmutableList<ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>>> vehiclePositions;
+	/** Broad-phase index for rail signal updates and client synchronization. */
+	private final RailSpatialIndex railSpatialIndex = new RailSpatialIndex();
+	private boolean railSpatialIndexDirty = true;
 	private final Object2LongOpenHashMap<UUID> ridingVehicleIds = new Object2LongOpenHashMap<>();
 	private final MessageQueue<QueueObject> messageQueueC2S = new MessageQueue<>();
 	private final MessageQueue<QueueObject> messageQueueS2C = new MessageQueue<>();
@@ -150,7 +153,13 @@ public class Simulator extends Data implements Utilities {
 
 		// Initialize cache
 		sync();
-		depots.forEach(Depot::init);
+		for (final Depot depot : depots) {
+			try {
+				depot.init();
+			} catch (Throwable t) {
+				log.error("Failed to initialise depot {}; skipping it during startup", depot.getId(), t);
+			}
+		}
 		rails.forEach(Rail::checkMigrationStatus);
 
 		final ObjectArrayList<ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>>> tempVehiclePositions = new ObjectArrayList<>();
@@ -161,8 +170,26 @@ public class Simulator extends Data implements Utilities {
 			tempVehiclePositions.add(vehiclePositionsForTransportMode);
 		}
 		vehiclePositions = new ObjectImmutableList<>(tempVehiclePositions);
-		sidings.forEach(siding -> siding.initVehiclePositions(vehiclePositions.get(siding.getTransportModeOrdinal()).get(1)));
-		homes.forEach(home -> home.iteratePassengers(passenger -> passenger.writeVehicleCache(this)));
+		for (final Siding siding : sidings) {
+			try {
+				siding.initVehiclePositions(vehiclePositions.get(siding.getTransportModeOrdinal()).get(1));
+			} catch (Throwable t) {
+				log.error("Failed to initialise vehicles for siding {}; continuing with the remaining sidings", siding.getId(), t);
+			}
+		}
+		for (final Home home : homes) {
+			try {
+				home.iteratePassengers(passenger -> {
+					try {
+						passenger.writeVehicleCache(this);
+					} catch (Throwable t) {
+						log.error("Failed to restore vehicle cache for passenger {} in home {}; skipping it", passenger.getId(), home.getId(), t);
+					}
+				});
+			} catch (Throwable t) {
+				log.error("Failed to iterate passengers for home {}; continuing with the remaining homes", home.getId(), t);
+			}
+		}
 
 		// Load settings
 		final ObjectArraySet<Settings> settings = new ObjectArraySet<>();
@@ -174,6 +201,12 @@ public class Simulator extends Data implements Utilities {
 
 		// Set the last simulated millis
 		setCurrentMillis(Utilities.getElement(new ObjectArrayList<>(settings), 0, new Settings(0)).getLastSimulationMillis());
+	}
+
+	@Override
+	public void sync() {
+		super.sync();
+		railSpatialIndexDirty = true;
 	}
 
 	/**
@@ -237,15 +270,46 @@ public class Simulator extends Data implements Utilities {
 	 * vehicles are immediately spawned on every siding.
 	 */
 	public void instantDeployDepots(ObjectArrayList<Depot> depotsToInstantDeploy) {
+		if (depotsToInstantDeploy.isEmpty()) {
+			return;
+		}
 		final long oldLastMillis = lastMillis;
 		final long oldCurrentMillis = getCurrentMillis();
-		for (int i = 0; i < MILLIS_PER_DAY; i += MILLIS_PER_SECOND) {
-			lastMillis = getCurrentMillis();
-			setCurrentMillis(lastMillis + MILLIS_PER_SECOND);
-			depotsToInstantDeploy.forEach(depot -> depot.savedRails.forEach(siding -> siding.simulateVehicles(MILLIS_PER_SECOND, null)));
+		// Same two-generation blocking-position maps the normal tick rotates: passing null
+		// made every deployed vehicle ignore signals and every other consist, so trains
+		// spawned from different sidings could overlap or pass a red signal. Using dedicated
+		// local maps also keeps the fast-forward from disturbing the live simulator's maps.
+		final ObjectArrayList<ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>>> deployVehiclePositions = new ObjectArrayList<>();
+		for (int i = 0; i < TransportMode.values().length; i++) {
+			final ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>> positionsForMode = new ObjectArrayList<>();
+			positionsForMode.add(new Object2ObjectAVLTreeMap<>());
+			positionsForMode.add(new Object2ObjectAVLTreeMap<>());
+			deployVehiclePositions.add(positionsForMode);
 		}
-		lastMillis = oldLastMillis;
-		setCurrentMillis(oldCurrentMillis);
+		try {
+			for (int i = 0; i < MILLIS_PER_DAY; i += MILLIS_PER_SECOND) {
+				lastMillis = getCurrentMillis();
+				setCurrentMillis(lastMillis + MILLIS_PER_SECOND);
+				for (int mode = 0; mode < deployVehiclePositions.size(); mode++) {
+					final ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>> positionsForMode = deployVehiclePositions.get(mode);
+					positionsForMode.removeFirst();
+					positionsForMode.add(new Object2ObjectAVLTreeMap<>());
+				}
+				for (int depotIndex = 0; depotIndex < depotsToInstantDeploy.size(); depotIndex++) {
+					final Depot depot = depotsToInstantDeploy.get(depotIndex);
+					for (final Siding siding : depot.savedRails) {
+						try {
+							siding.simulateVehicles(MILLIS_PER_SECOND, deployVehiclePositions.get(siding.getTransportModeOrdinal()));
+						} catch (Throwable t) {
+							logFailure("instant-deploy-siding-" + siding.getId(), t);
+						}
+					}
+				}
+			}
+		} finally {
+			lastMillis = oldLastMillis;
+			setCurrentMillis(oldCurrentMillis);
+		}
 	}
 
 	/**
@@ -531,7 +595,24 @@ public class Simulator extends Data implements Utilities {
 				vehiclePositionsForTransportMode.add(new Object2ObjectAVLTreeMap<>());
 			}));
 
-			runEach("rail", rails, Rail::getHexId, rail -> rail.tick1(this));
+			if (railSpatialIndexDirty) {
+				railSpatialIndex.rebuild(rails);
+				railSpatialIndexDirty = false;
+			}
+			runEach("rail", rails, Rail::getHexId, Rail::tickUpdate);
+			if (!clients.isEmpty()) {
+				runEach("rail-clients", clients, client -> client.uuid.toString(), client -> {
+					final Position clientPosition = client.getPosition();
+					final double updateRadius = client.getUpdateRadius();
+					if (clientPosition != null && updateRadius > 0) {
+						railSpatialIndex.forEachNear(clientPosition, updateRadius, rail -> {
+							if (rail.closeTo(clientPosition, updateRadius)) {
+								client.update(rail, rail.isLastTickClientUpdateNeeded());
+							}
+						});
+					}
+				});
+			}
 			runEach("rail", rails, Rail::getHexId, rail -> rail.tick2(millisElapsed));
 			runEach("depot", depots, Depot::getId, Depot::tick);
 

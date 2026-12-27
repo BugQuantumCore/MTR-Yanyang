@@ -302,13 +302,18 @@ public final class Rail extends RailSchema {
 		return Utilities.isBetween(position, railMath.minX, railMath.minY, railMath.minZ, railMath.maxX, railMath.maxY, railMath.maxZ, radius);
 	}
 
-	public void tick1(Simulator simulator) {
-		final boolean needsUpdate = Utilities.differentItems(preBlockedVehicleIds.keySet(), preBlockedVehicleIdsOld.keySet()) || Utilities.differentItems(currentlyBlockedVehicleIds.keySet(), currentlyBlockedVehicleIdsOld.keySet());
-		simulator.clients.forEach(client -> {
-			if (closeTo(client.getPosition(), client.getUpdateRadius())) {
-				client.update(this, needsUpdate);
-			}
-		});
+	/** Result of the most recent {@link #tickUpdate()} pass for this rail. */
+	private boolean lastTickNeedsClientUpdate;
+
+	/**
+	 * Advances the per-rail blocked-signal snapshot history for one tick and records whether the
+	 * blocked sets changed. Client updates are pushed by the simulator through its spatial rail
+	 * index, so a large network does not scan every rail against every connected client.
+	 *
+	 * @return whether the blocked sets changed this tick
+	 */
+	public boolean tickUpdate() {
+		lastTickNeedsClientUpdate = Utilities.differentItems(preBlockedVehicleIds.keySet(), preBlockedVehicleIdsOld.keySet()) || Utilities.differentItems(currentlyBlockedVehicleIds.keySet(), currentlyBlockedVehicleIdsOld.keySet());
 
 		preBlockedVehicleIdsOld.clear();
 		preBlockedVehicleIdsOld.putAll(preBlockedVehicleIds);
@@ -317,6 +322,24 @@ public final class Rail extends RailSchema {
 		currentlyBlockedVehicleIdsOld.clear();
 		currentlyBlockedVehicleIdsOld.putAll(currentlyBlockedVehicleIds);
 		currentlyBlockedVehicleIds.clear();
+		return lastTickNeedsClientUpdate;
+	}
+
+	public boolean isLastTickClientUpdateNeeded() {
+		return lastTickNeedsClientUpdate;
+	}
+
+	/**
+	 * Legacy entry point: updates the blocked snapshot and pushes the rail to every connected
+	 * client whose update radius covers it.
+	 */
+	public void tick1(Simulator simulator) {
+		final boolean needsUpdate = tickUpdate();
+		simulator.clients.forEach(client -> {
+			if (closeTo(client.getPosition(), client.getUpdateRadius())) {
+				client.update(this, needsUpdate);
+			}
+		});
 	}
 
 	public void tick2(long millisElapsed) {
