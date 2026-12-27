@@ -11,7 +11,7 @@
 
 ## 渲染/性能/工具（H2、R10、R20、L2–L6）
 
-- R10：新增可选 Sodium `VertexBufferWriter` 实现（兼容 0.8 `sodium$push` 与 0.6 `push`，36 字节 EntityVertex 解码），未安装时反射回退无风险；构建仅加 compile-only Sodium API。
+- R10：新增可选 Sodium `VertexBufferWriter` 兼容（JDK 动态代理同时实现 `VertexConsumer` 与接口，兼容 0.8 `sodium$push` / 0.6 `push`，解码 36 字节 EntityVertex），不引入编译/打包依赖，未安装 Sodium 自动回退。
 - H2：地图瓦片改为 1.5 ms 时间预算切片、可变 BlockPos 与原始 RGB，消除逐像素分配。
 - L2：乘客在线皮肤默认关闭（opt-in）。R20/L3/L5/L6 复核已修复。
 

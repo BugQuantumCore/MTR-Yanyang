@@ -29,8 +29,9 @@ public record StoredVertexData(
 	}
 
 	public static void write(ModelPart modelPart, ObjectArrayList<StoredVertexData> storedVertexDataList) {
-		final StoredVertexConsumer storedVertexConsumer = SodiumStoredVertexConsumerFactory.create();
-		modelPart.render(new PoseStack(), storedVertexConsumer, IGui.MAX_LIGHT_INTERIOR, OverlayTexture.NO_OVERLAY);
+		final StoredVertexCapture capture = StoredVertexCapture.create();
+		modelPart.render(new PoseStack(), capture.consumer(), IGui.MAX_LIGHT_INTERIOR, OverlayTexture.NO_OVERLAY);
+		final StoredVertexConsumer storedVertexConsumer = capture.sink();
 		for (int i = 0; i < storedVertexConsumer.vertexEntries.size(); i++) {
 			storedVertexDataList.add(new StoredVertexData(
 				storedVertexConsumer.vertexEntries.get(i).x,

@@ -18,7 +18,7 @@ Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previousl
 
 ### 渲染/性能/工具复核（H2、R10、R20、L2、L3、L5、L6）
 
-- **R10：Sodium 顶点写入提示（已实现）**：新增 `SodiumStoredVertexConsumer` 实现 Sodium `VertexBufferWriter`（`push` 与 `sodium$push` 两个版本的方法名均提供，解码 EntityVertex 布局的 36 字节顶点：位置/UV/打包法线），通过 `SodiumStoredVertexConsumerFactory` 反射探测并加载；未安装 Sodium 时无类加载风险并回退原消费者。构建中以 `modCompileOnly`（Fabric）/`compileOnly`（NeoForge）引入对应版本 Sodium API（1.21.1 系列 0.8.15、1.21.4 系列 0.6.13），不打包依赖。
+- **R10：Sodium 顶点写入提示（已实现）**：新增 `StoredVertexCapture`：运行时探测到 Sodium `VertexBufferWriter` 后，用 JDK 动态代理同时实现 `VertexConsumer` 与该接口（`push` / `sodium$push` 两个版本方法名均在调用处理器中兼容，解码 EntityVertex 36 字节顶点：位置/UV/打包法线）；未安装 Sodium 或接口不匹配时自动回退原 `StoredVertexConsumer`。不引入编译期 Sodium 依赖、不增加打包依赖，也无类加载风险。
 - **H2：地图瓦片**：`MapTileResource` 列生成改为 1.5 ms 时间预算（至少 1 列、最多 8 列）而非固定列数；使用可变 `BlockPos` 与原始 RGB 整数计算，移除逐像素 `Color`/`BlockPos` 分配；颜色与光照结果保持一致。
 - **L2：乘客在线皮肤默认关闭**：`PassengerSkinManager` 默认 `onlineSkins=false`（首次运行配置文件也写 `false`），不再默认向 Mojang/CSL 请求 102 个预置账号皮肤；需要真实正版皮肤的用户可显式改为 `true`。已有显式 `true` 的旧配置保持开启。
 - **R20/L3/L5/L6 复核**：当前代码已有 R20 候选节点缓存 + 20 帧重扫、`MTRClient.findDepot` 方块位置缓存、`RailActionModule` 每 tick 合并广播、`LoopingSoundInstance` 停止/重启；均为 `.26`/`.27` 已修复项，本版复核无需改动。

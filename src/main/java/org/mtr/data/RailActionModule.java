@@ -56,6 +56,10 @@ public class RailActionModule {
 	}
 
 	private void broadcastUpdate() {
-		serverWorld.players().forEach(serverPlayerEntity -> RegistryServer.sendPacketToClient(serverPlayerEntity, new PacketBroadcastRailActions(railActions)));
+		serverWorld.players().forEach(serverPlayerEntity -> {
+			if (!ServerAiPassengerManager.isAiPassenger(serverPlayerEntity)) {
+				RegistryServer.sendPacketToClient(serverPlayerEntity, new PacketBroadcastRailActions(railActions));
+			}
+		});
 	}
 }

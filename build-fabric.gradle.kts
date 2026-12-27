@@ -121,11 +121,6 @@ dependencies {
 
 	implementationAndShadow("org.mtr:transport-simulation-core:+")
 	implementationAndShadow("com.logisticscraft:occlusionculling:+")
-	// Compile-only Sodium API for the optional VertexBufferWriter fast path in
-	// StoredVertexData (never bundled; looked up reflectively at runtime).
-	modCompileOnly("maven.modrinth:sodium:${if (sc.current.version.startsWith("1.21.4")) "mc1.21.4-0.6.13-fabric" else "mc1.21.1-0.8.15-fabric"}") {
-		isTransitive = false
-	}
 	implementationAndInclude("gg.essential:elementa:${property("dependency.elementa")}")
 	implementationAndInclude("org.jetbrains.kotlin:kotlin-stdlib:+")
 	implementation("org.jspecify:jspecify:+")

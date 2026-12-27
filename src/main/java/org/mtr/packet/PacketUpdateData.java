@@ -3,6 +3,7 @@ package org.mtr.packet;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.mtr.MTR;
+import org.mtr.data.ServerAiPassengerManager;
 import org.mtr.client.DynamicTextureCache;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.core.data.PathData;
@@ -95,7 +96,11 @@ public final class PacketUpdateData extends PacketRequestResponseBase {
         }
 
         public static void sendDirectlyToClientDepotUpdate(ServerLevel serverWorld, UpdateDataResponse updateDataResponse) {
-                serverWorld.players().forEach(serverPlayerEntityNew -> RegistryServer.sendPacketToClient(serverPlayerEntityNew, new PacketUpdateData(Utilities.getJsonObjectFromData(updateDataResponse).toString())));
+                serverWorld.players().forEach(serverPlayerEntityNew -> {
+			if (!ServerAiPassengerManager.isAiPassenger(serverPlayerEntityNew)) {
+				RegistryServer.sendPacketToClient(serverPlayerEntityNew, new PacketUpdateData(Utilities.getJsonObjectFromData(updateDataResponse).toString()));
+			}
+		});
         }
 
         private static void update(JsonReader jsonReader, boolean refreshDynamicTextures) {

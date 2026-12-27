@@ -23,7 +23,6 @@ repositories {
         mavenCentral()
         maven { url = uri("https://repo.codemc.org/repository/maven-public") } // Occlusion Culling
         maven { url = uri("https://repo.essential.gg/repository/maven-public") } // Elementa and UniversalCraft
-        maven { url = uri("https://api.modrinth.com/maven") } // compile-only Sodium API (optional runtime integration)
         maven { url = uri("https://maven.fabricmc.net/") } // Fabric Language Kotlin
         maven {
                 url = uri("https://maven.pkg.github.com/Minecraft-Transit-Railway/Transport-Simulation-Core")
@@ -61,11 +60,6 @@ fun DependencyHandlerScope.implementationAndShadow(notation: Any) {
 dependencies {
         implementationAndShadow("org.mtr:transport-simulation-core:+")
         implementationAndShadow("com.logisticscraft:occlusionculling:+")
-        // Compile-only Sodium API for the optional VertexBufferWriter fast path in
-        // StoredVertexData (never bundled; looked up reflectively at runtime).
-        compileOnly("maven.modrinth:sodium:${if (sc.current.version.startsWith("1.21.4")) "mc1.21.4-0.6.13-neoforge" else "mc1.21.1-0.8.15-neoforge"}") {
-                isTransitive = false
-        }
         implementationAndShadow("gg.essential:elementa:${property("dependency.elementa")}")
         implementationAndShadow("gg.essential:universalcraft-${property("dependency.universal_craft_minecraft")}-neoforge:${property("dependency.universal_craft")}")
         implementationAndShadow("org.jetbrains.kotlin:kotlin-stdlib:+")

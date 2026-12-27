@@ -260,7 +260,7 @@ public final class MapTileResource extends CachedFileResource {
 	 * @param blockPos the position to get the colour (mutable scratch position)
 	 * @return the packed RGB colour (no alpha)
 	 */
-	private int getBlockColorRgb(BlockPos blockPos) {
+	private int getBlockColorRgb(BlockPos.MutableBlockPos blockPos) {
 		final BlockState blockState = world.getBlockState(blockPos);
 		final Block block = blockState.getBlock();
 		final int defaultColor = blockState.getMapColor(world, blockPos).col;
