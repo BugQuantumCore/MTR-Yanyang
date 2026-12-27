@@ -325,7 +325,7 @@ public final class ServerAiPassengerManager {
 					player.setNoGravity(entry.onVehicle);
 					player.setDeltaMovement(vx, vy, vz);
 					final float yawDelta = Mth.wrapDegrees(entry.targetYaw - player.getYRot());
-					final float newYaw = player.getYRot() + yawDelta * POSITION_CORRECTION;
+					final float newYaw = player.getYRot() + (float) (yawDelta * POSITION_CORRECTION);
 					player.setYRot(newYaw);
 					player.setYHeadRot(newYaw);
 					player.setYBodyRot(newYaw);
