@@ -30,6 +30,23 @@ public final class FabricAiPassengerPlayer extends FakePlayer implements AiPasse
 	public boolean broadcastToPlayer(ServerPlayer player) {
 		return false;
 	}
+
+	/**
+	 * Pseudo passengers are transient runtime projections of the simulator, never persisted
+	 * into the level save (ordinary players are saved; these are not real accounts).
+	 */
+	@Override
+	public boolean shouldBeSaved() {
+		return false;
+	}
+
+	/**
+	 * The vanilla {@code ServerPlayer#doTick()} (which runs {@code Player#tick}: movement
+	 * physics, block collisions, step height, entity pushing and the vanilla walk animation)
+	 * is driven once per server tick by {@code ServerAiPassengerManager#advanceMovement}.
+	 * Fabric's {@code FakePlayer#tick()} remains the bookkeeping no-op; doTick is the player
+	 * physics tick that a real player's connection would otherwise drive.
+	 */
 }
 
 //? }

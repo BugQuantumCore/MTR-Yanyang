@@ -101,6 +101,11 @@ public final class MTRClient {
                 // Passenger skin pool (vanilla defaults + optional online skins via config)
                 PassengerSkinManager.init();
 
+                // Radiance 0.1.6 native startup crash: if the JDK bundles a stale MSVC
+                // runtime DLL, Radiance's C++ core throws an uncaught exception inside
+                // JNI before/while the renderer initializes. Surface the exact fix early.
+                org.mtr.client.VulkanCompat.warnIfRadianceJdkRuntimeShadowed();
+
                 RegistryClient.registerBlockRenderType(RenderType.cutout(), Blocks.APG_DOOR);
                 RegistryClient.registerBlockRenderType(RenderType.cutout(), Blocks.APG_GLASS);
                 RegistryClient.registerBlockRenderType(RenderType.cutout(), Blocks.APG_GLASS_END);

@@ -2,6 +2,40 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.30 (2026-12-27)
+
+依据 Minecraft 1.21.1 Fabric 下 VulkanMod、Sodium、Radiance 三次实测日志与 JVM 错误报告（`hs_err_pid22464.log`）定位并修复渲染兼容问题；AI 乘客改为与普通玩家一致的实体行为（碰撞箱、原版玩家渲染与行走动画、按 tick 的移动与速度）。
+
+### Sodium：列车模型面错位、异常拉伸（`StoredVertexData`）
+
+- **根因**：yanyang.29 的 `StoredVertexCapture` 动态代理让 Blockbench 模型的 `ModelPart.render` 捕获消费者同时实现 Sodium `VertexBufferWriter`，命中 Sodium 优化实体立方体路径（`CubeMixin` → `EntityRenderer.renderCuboid`）。该路径把顶点暂存在**静态共享 scratch 数组**（`CUBE_VERTEX_XY` / `CUBE_VERTEX_ZW` / `CUBE_FACE_NORMAL`），Sodium 只假定单一渲染线程使用；而 `StoredVertexData.write` 在模型加载 worker 线程上并发执行多个 `ModelPart.render`，多线程同时写这些数组导致顶点位置、UV、法线互相覆盖，表现为列车模型面错位并被异常拉伸。该实现还硬编码了 Sodium 36 字节 `EntityVertex` 布局，跨版本不稳定。
+- **修复**：删除 `src/main/java/org/mtr/model/StoredVertexCapture.java`；`StoredVertexData.write` 恢复为每次调用新建独立的私有 `StoredVertexConsumer`，只走原版逐顶点 `Cube.compile` 路径（无共享静态状态、无 Sodium 版本依赖），自动兼容所有渲染器。模型烘焙是一次性加载成本，不影响逐帧性能。
+
+### VulkanMod（Beryl 着色管线）：轨道渲染颜色错误
+
+- **根因**：VulkanMod + Beryl 开启时，`BakedRailRenderer` 按真实世界光烘焙 `EXTERIOR` 轨道几何（站台的方块光常为 15）。Beryl 的实体着色器把打包光照中的 block nibble 解释为附加暖色自发光（约 `2 * (block / 16)^2 * (1, 0.7, 0.5)`，block=15 时为 1.76 倍），导致轨道整体偏暖、过曝并丢失材料颜色；普通静态模型此前已用 `pack(4, 15)` 规避（`VulkanCompat#staticModelBakedLight`），而轨道烘焙与动态默认轨道未走该上限。
+- **修复**：`BakedRailRenderer` 中 3D 轨道模型烘焙光照改为 `CapturedModelLight.toPackedLight(VulkanCompat.capBlockLightForBeryl(light))`（全亮阶段仍为 `FULL_BRIGHT`），默认轨道 `quads` 同样在写入前截断；`RenderRails` 的动态 `NORMAL` 轨道表面同步使用 `capBlockLightForBeryl`（`FLASHING`/`COLORED` 仍用 `overlayLightForBeryl`）。只截断 block nibble，保留真实天空光与昼夜/隧道衰减；非 Beryl 环境原样透传。
+
+### Radiance：游戏无法启动（环境/JDK 运行时冲突，非模组代码）
+
+- **根因**：JVM 错误报告为 `EXCEPTION_UNCAUGHT_CXX_EXCEPTION`，崩在 Radiance 原生 `core.dll` 的 JNI 导出内（`com.radiance.client.opengl_ui.OpenGLUiProxy.completeResize()`，历史报告另有 `Pipeline.getAttributes()`）。崩溃进程模块列表显示：Zulu JDK 的 `bin\msvcp140.dll`（575,056 字节，旧版，JVM 启动即加载）遮蔽了 `C:\Windows\System32\msvcp140.dll`（652,136 字节，新版 VC++ 运行时）。Radiance `core.dll` 依赖新版 MSVC v14 运行时，旧版 C++ 运行库导致 ABI 不匹配，在 `std::mutex` 等操作中抛出未捕获 C++ 异常并直接终止 JVM；这对应 Radiance 官方 README 的 “Windows fix: JDK runtime libraries”。
+- **处理**：旧 DLL 在 JVM 启动时已映射，模组无法在进程内替换，需在游戏外修复：关闭游戏与启动器，将所用 JDK `bin` 目录（本次为 `C:\Program Files\Zulu\zulu-27\bin\`）下的 `msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll` 重命名为 `*.bak`（同目录已有 `.bak` 时注意保持原 `.dll` 不再存在），确认已安装最新 Microsoft Visual C++ v14 x64 Redistributable（或更新 JDK）后重启，使进程加载 System32 新版运行时。另在 `VulkanCompat` 新增 `warnIfRadianceJdkRuntimeShadowed()` 并在 `MTRClient` 初始化时调用：检测到 Radiance 且 JDK 自带较旧的 `msvcp140.dll` 时输出上述修复指引，避免静默原生崩溃。
+
+### AI 乘客：与普通玩家一致
+
+- **客户端 `AiPassengerEntity extends RemotePlayer`**：
+  - 不再覆盖 `isPickable` / `isPushable` / `shouldShowName`、不设置 `invulnerable`、不再用 `shouldRenderAtSqrDistance=false` 隐藏原版渲染；普通 0.6×1.8 玩家碰撞箱、可拾取/可推动、名牌显示、皮肤（`PassengerSkinManager`）与普通远程玩家一致。
+  - 不再手工调用 `walkAnimation.update(...)` 或空 `tick()`：恢复原版 `RemotePlayer.tick`（`aiStep` 处理插值/推动/bob/swing，`calculateEntityAnimation` 按真实逐 tick 位移以 `min(distance*4, 1)` 与 `0.4` 平滑更新 `walkAnimation`）。
+  - TSC 渲染器在每帧采样到的目标位姿只记录为待处理目标；每个客户端 tick 在 `tick()` 中一次性通过原版 `lerpTo(..., 2)` / `lerpHeadTo(..., 2)` 与逐 tick `deltaMovement`（带限幅）应用，首次出现与远距离/瞬移直接定位并清除残留插值状态。上一版在渲染帧里多次 `lerpTo`，每 tick 只消费一步导致位移/速度减半且 `deltaMovement` 按帧计算；同时实体被原版渲染抑制，因此实际表现与之前无差别。
+- **`RenderPassengers` / `RenderVehicles`**：AI 乘客不再额外调度 MTR 自定义乘客模型绘制（避免与原版玩家渲染重复），仅同步位姿；保留实体注册失败时的旧模型回退。`PassengerCollisions` 的玩家尺寸碰撞箱继续生效。
+- **服务端 `ServerAiPassengerManager`**：每个服务器 tick 对手动伪玩家调用 `ServerPlayer#doTick()`（即 `Player#tick`：方块/实体碰撞、台阶高度、重力、推动、原版 `WalkAnimationState` 更新），由相邻快照目标差计算每 tick 速度并做比例位置修正与卡死回退；地面乘客保留原版重力与落地判定，车载乘客禁用重力（等价于被载具承载）。Fabric/NeoForge `FakePlayer` 子类仍是真正的 `ServerPlayer`（`minecraft:player`），`broadcastToPlayer=false`、`shouldBeSaved=false`，不存档、不向真实客户端广播。
+
+### 验证与限制
+
+- 本地：修改 Java 全部通过 java-parser 语法校验，并通过 Stonecutter 1.21.1 / 1.21.4 双目标预处理后语法校验。
+- 根因结论来自测试日志、`hs_err_pid22464.log` 模块加载列表、JVM 崩溃栈以及反编译的 Sodium 0.8.15 `CubeMixin` / `EntityRenderer` 字节码。
+- 限制：本机未启动 Minecraft 客户端/服务端实测；Radiance 修复需用户按上述步骤处理 JDK 内置 DLL（或更换/更新 JDK）；服务端伪玩家坐标为不含客户端地面扫描的近似值，每维度最多 64 名/96 格范围，行为通过原版玩家 tick 近似而非真实网络连接。
+
 ## 4.1.0-beta-2.yanyang.29 (2026-12-27)
 
 依据《MTR-Yanyang 1.21.x 资源包创建器无法打开 + 全量审查报告》（C1–C9、H2、R10、R20、L2/L3/L5/L6、TSC S7/S9/S11）与《AI 乘客以 minecraft:player 形式实现的方案》修复，并将 AI 乘客改为真正的 `minecraft:player` 实体。

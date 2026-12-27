@@ -19,6 +19,7 @@ import org.mtr.client.CustomResourceLoader;
 import org.mtr.client.IDrawing;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.client.MinecraftClientData.RailWrapper;
+import org.mtr.client.VulkanCompat;
 import org.mtr.config.Config;
 import org.mtr.core.data.Rail;
 import org.mtr.core.data.TransportMode;
@@ -944,7 +945,15 @@ public final class BakedRailRenderer implements IGui {
                         try {
                                 for (final var entry : models.object2ObjectEntrySet()) {
                                         final RenderStage stage = entry.getKey();
-                                        final int packedLight = stage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(light);
+                                        // EXTERIOR rail geometry follows the real world light, but Beryl's
+                                        // entity shader turns the block nibble into additive warm emission
+                                        // (2 * (block/16)^2 * (1, 0.7, 0.5)): at block 15 — every lit
+                                        // platform — the rail model glowed 1.76x over-bright and lost its
+                                        // material colour while static models already bake the capped
+                                        // pack(4, 15) (VulkanCompat#staticModelBakedLight). Clamp only the
+                                        // block nibble while keeping the scene's sky light and daylight
+                                        // darkening; passthrough on every other renderer.
+                                        final int packedLight = stage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(VulkanCompat.capBlockLightForBeryl(light));
                                         for (final NewOptimizedModel model : entry.getValue()) {
                                                 model.appendCaptured(cell.recorder(new Bucket(model.texture, stage, model.getDrawMode())), BAKE_POSE_STACK.last(), packedLight);
                                         }
@@ -957,8 +966,12 @@ public final class BakedRailRenderer implements IGui {
                 private void quads(ResourceLocation texture, int color, int light, double x1, double y1, double z1, double x2, double y2, double z2, double x3, double y3, double z3, double x4, double y4, double z4, float u1, float v1, float u2, float v2) {
                         final CellBaker cell = cell((x1 + x3) / 2, (z1 + z3) / 2);
                         final Recorder recorder = cell.recorder(new Bucket(texture, RenderStage.EXTERIOR, VertexFormat.Mode.QUADS));
-                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, cell.anchor, u1, v1, u2, v2, Direction.UP, color, light);
-                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x3, y3, z3, x2, y2, z2, x1, y1, z1, x4, y4, z4, cell.anchor, u1, v1, u2, v2, Direction.UP, color, light);
+                        // Same Beryl block-light cap as the 3D rail models above: the default
+                        // rail surface is an EXTERIOR static quad and must not pick up the
+                        // shader's 1.76x warm emission on lit platforms (wrong rail colour).
+                        final int bakedLight = VulkanCompat.capBlockLightForBeryl(light);
+                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4, cell.anchor, u1, v1, u2, v2, Direction.UP, color, bakedLight);
+                        IDrawing.drawTexture(BAKE_POSE_STACK, recorder, x3, y3, z3, x2, y2, z2, x1, y1, z1, x4, y4, z4, cell.anchor, u1, v1, u2, v2, Direction.UP, color, bakedLight);
                 }
 
                 private CellBaker cell(double x, double z) {

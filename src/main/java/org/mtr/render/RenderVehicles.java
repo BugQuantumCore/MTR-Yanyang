@@ -871,10 +871,10 @@ public final class RenderVehicles {
         }
 
         /**
-         * Renders a player or AI passenger standing inside a vehicle. Real players go through the
-         * entity render dispatcher as before; AI passengers ({@code aiPassenger != null}) are
-         * rendered through {@link PassengerModelRenderer} with the standing animation set (idle
-         * head movement, phone pose for a deterministic subset, skin), with no walk cycle.
+         * Renders a real player standing inside a vehicle through the entity render dispatcher.
+         * AI passengers ({@code aiPassenger != null}) are synced to the standing position and
+         * left to the vanilla remote-player renderer (ordinary player model, collision box and
+         * idle pose), so this method returns before scheduling an MTR model draw for them.
          */
         public static void renderPlayer(Player playerEntity, @Nullable Passenger aiPassenger, int ridingCar, double minZ, double maxZ, Vec3 playerOffsetVector, double additionalRotation, double oscillationAmount, @Nullable Vec3 offsetVector, @Nullable Double offsetRotation, PositionAndRotation playerCarPositionAndRotation, @Nullable PositionAndRotation ridingCarPositionAndRotation, Vec3 cameraShakeOffset) {
                 Vector interpolatedPosition = null;
@@ -936,10 +936,16 @@ public final class RenderVehicles {
 
                 final Minecraft minecraftClient = Minecraft.getInstance();
                 if (offsetVector != null || CullingHelper.getDistanceFromCamera(playerRenderingPositionAndRotation.position.x(), playerRenderingPositionAndRotation.position.y(), playerRenderingPositionAndRotation.position.z()) <= minecraftClient.levelRenderer.getLastViewDistance() * 16) {
-                        if (aiPassenger != null && playerEntity instanceof AiPassengerEntity aiEntity) {
-                                final float entityYaw = (float) (Math.toDegrees(additionalRotation) - 90.0D);
-                                aiEntity.syncState(passengerWorldPosition.x(), passengerWorldPosition.y(), passengerWorldPosition.z(), entityYaw, 0.0F, 0.0D);
-                                AiPassengerEntityManager.touch(aiEntity);
+                        if (aiPassenger != null) {
+                                // The entity is rendered by the vanilla remote-player renderer at its
+                                // synced world position; sync its pose/velocity here and skip the
+                                // MTR custom passenger model draw so it is never drawn twice.
+                                if (playerEntity instanceof AiPassengerEntity aiEntity) {
+                                        final float entityYaw = (float) (Math.toDegrees(additionalRotation) - 90.0D);
+                                        aiEntity.syncState(passengerWorldPosition.x(), passengerWorldPosition.y(), passengerWorldPosition.z(), entityYaw, 0.0F);
+                                        AiPassengerEntityManager.touch(aiEntity);
+                                }
+                                return;
                         }
                         final StoredMatrixTransformations storedMatrixTransformations = getStoredMatrixTransformations(offsetVector == null, playerRenderingPositionAndRotation, -oscillationAmount / 2);
 
@@ -972,18 +978,12 @@ public final class RenderVehicles {
                                 try {
                                         Drawing.rotateXDegrees(matrixStack, 180);
                                         Drawing.rotateYRadians(matrixStack, (float) (Math.PI + additionalRotation));
-                                        if (aiPassenger == null) {
 //? if >= 1.21.4 {
-                                                minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                        minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
 //? } else {
-                                                /*minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
+                                        /*minecraftClient.getEntityRenderDispatcher().render(playerEntity, 0, 0, 0, 0, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
 //
 *///? }
-                                        } else {
-                                                // AI standee: same expected matrix state, rendered through the model
-                                                // renderer with the phone-possible standing pose.
-                                                PassengerModelRenderer.renderPassenger(clientLevel, aiPassenger, 0, matrixStack, minecraftClient.renderBuffers().bufferSource(), riderLight);
-                                        }
                                 } finally {
                                         // The entity dispatcher may throw (broken player model, missing skin part);
                                         // the pose pushed by transform() must still be popped or every later draw

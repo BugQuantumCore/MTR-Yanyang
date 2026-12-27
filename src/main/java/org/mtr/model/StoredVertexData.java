@@ -28,10 +28,24 @@ public record StoredVertexData(
 		);
 	}
 
+	/**
+	 * Captures a baked {@link ModelPart}'s vertices with the plain vertex consumer.
+	 *
+	 * <p>This runs on the model-loader worker threads (several {@link ModelPart#render}
+	 * calls may execute concurrently). It deliberately does <b>not</b> expose Sodium's
+	 * {@code VertexBufferWriter} fast path: Sodium's optimized entity-cube path
+	 * ({@code CubeMixin} / {@code EntityRenderer#renderCuboid}) stages vertices in
+	 * <b>static shared scratch arrays</b> ({@code CUBE_VERTEX_XY} / {@code CUBE_VERTEX_ZW}),
+	 * which Sodium only ever touches on the single render thread. Handing the capture
+	 * consumer to that path from concurrent loader workers raced on those arrays and
+	 * corrupted positions, producing the misaligned, stretched train model faces reported
+	 * under Sodium. It also coupled the capture to Sodium's 36-byte EntityVertex layout
+	 * across Sodium versions. The vanilla per-vertex path is local to each call, matches
+	 * every renderer, and is a one-time model-load cost; correctness wins.</p>
+	 */
 	public static void write(ModelPart modelPart, ObjectArrayList<StoredVertexData> storedVertexDataList) {
-		final StoredVertexCapture capture = StoredVertexCapture.create();
-		modelPart.render(new PoseStack(), capture.consumer(), IGui.MAX_LIGHT_INTERIOR, OverlayTexture.NO_OVERLAY);
-		final StoredVertexConsumer storedVertexConsumer = capture.sink();
+		final StoredVertexConsumer storedVertexConsumer = new StoredVertexConsumer();
+		modelPart.render(new PoseStack(), storedVertexConsumer, IGui.MAX_LIGHT_INTERIOR, OverlayTexture.NO_OVERLAY);
 		for (int i = 0; i < storedVertexConsumer.vertexEntries.size(); i++) {
 			storedVertexDataList.add(new StoredVertexData(
 				storedVertexConsumer.vertexEntries.get(i).x,
@@ -69,21 +83,12 @@ public record StoredVertexData(
 		));
 	}
 
-	/**
-	 * Package-private capture consumer used by {@link StoredVertexData#write}. Fields are
-	 * package-private so the optional Sodium fast path can append decoded vertices directly.
-	 */
-	static class StoredVertexConsumer implements VertexConsumer {
+	/** Per-call capture consumer used by {@link StoredVertexData#write}; no shared state. */
+	private static final class StoredVertexConsumer implements VertexConsumer {
 
 		final ObjectArrayList<Vector3f> vertexEntries = new ObjectArrayList<>();
 		final ObjectArrayList<Vector2f> textureEntries = new ObjectArrayList<>();
 		final ObjectArrayList<Vector3f> normalEntries = new ObjectArrayList<>();
-
-		synchronized void appendCapturedVertex(float x, float y, float z, float u, float v, float normalX, float normalY, float normalZ) {
-			vertexEntries.add(new Vector3f(x, y, z));
-			textureEntries.add(new Vector2f(u, v));
-			normalEntries.add(new Vector3f(normalX, normalY, normalZ));
-		}
 
 		@Override
 		public VertexConsumer addVertex(float x, float y, float z) {

@@ -4,6 +4,9 @@ import com.mojang.authlib.GameProfile;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.util.Mth;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
 import org.mtr.core.data.Home;
@@ -34,18 +37,23 @@ import java.util.UUID;
  *
  * <p>This manager runs on the server thread. It snapshots passengers near real players on the
  * simulator thread (thread-safe when TSC runs its threaded simulation), then creates or updates
- * lightweight loader pseudo players ({@code FabricAiPassengerPlayer} /
- * {@code NeoForgeAiPassengerPlayer}) added to the {@link ServerLevel}. The pseudo players:
- * </p>
+ * loader pseudo players ({@code FabricAiPassengerPlayer} / {@code NeoForgeAiPassengerPlayer})
+ * added to the {@link ServerLevel}. The pseudo players:</p>
  * <ul>
  *   <li>are ordinary {@link ServerPlayer} entities of type {@code minecraft:player} with the
  *       same stable UUID ({@code new UUID(passengerId, 0)}) and name the client-side
  *       {@code AiPassengerEntity} uses;</li>
  *   <li>appear in {@code ServerLevel#players()}, {@code getPlayers(predicate)} and entity
  *       queries, so server mods can read position, rotation, name, UUID and profile;</li>
- *   <li>never broadcast/spawn to real clients ({@code broadcastToPlayer} returns false) and
- *       have no-op tick handlers, so they cannot duplicate the client-side AI passenger
- *       rendering or drive client connections;</li>
+ *   <li>run vanilla player ticking and movement each server tick ({@code ServerPlayer#doTick()}
+ *       through {@link #advanceMovement}, i.e. {@code Player#tick}): collision with blocks and
+ *       entities, step height, gravity (disabled while on-board, like a carried rider),
+ *       pushing, the ordinary 0.6&times;1.8 player hitbox, jump/fall/portal logic and vanilla
+ *       {@code WalkAnimationState} updates driven by real displacement. Their velocity follows
+ *       the TSC target motion so the entity walks/runs/turns like a normal player instead of
+ *       being teleported to each snapshot;</li>
+ *   <li>never broadcast/spawn to real clients ({@code broadcastToPlayer} returns false), so
+ *       they cannot duplicate the client-side AI passenger entity or drive connections;</li>
  *   <li>are not saved to disk ({@code Player#shouldBeSaved()} is false), are removed once no
  *       longer near any real player, and have their per-UUID {@code PlayerList} stats /
  *       advancements cache entries cleared on removal.</li>
@@ -69,6 +77,12 @@ public final class ServerAiPassengerManager {
 	private static final int STALE_TICKS = 60;
 	/** Snapshot cadence in server ticks. */
 	private static final int SNAPSHOT_INTERVAL_TICKS = 2;
+	/** Target jumps beyond this distance (blocks) snap instead of sliding across the world. */
+	private static final double TELEPORT_SNAP_DISTANCE_SQUARED = 64.0;
+	/** Proportional correction that pulls the pseudo player's simulated position to its target. */
+	private static final double POSITION_CORRECTION = 0.35;
+	/** Maximum per-tick velocity (blocks/tick) fed into vanilla player movement. */
+	private static final double MAX_STEP_PER_TICK = 0.6;
 
 	@FunctionalInterface
 	public interface PlayerFactory {
@@ -129,6 +143,7 @@ public final class ServerAiPassengerManager {
 			applySnapshot(state, snapshot, factory);
 		}
 
+		advanceMovement(state);
 		pruneStale(state);
 
 		if (!state.requestInFlight && state.serverTick % SNAPSHOT_INTERVAL_TICKS == 0) {
@@ -186,6 +201,7 @@ public final class ServerAiPassengerManager {
 				continue;
 			}
 			StateEntry entry = state.entities.get(ps.passengerId);
+			final float entityYaw = (float) Math.toDegrees(ps.yaw) - 90.0F;
 			if (entry == null) {
 				if (state.entities.size() >= MAX_FAKE_PLAYERS || created >= MAX_CREATIONS_PER_SNAPSHOT) {
 					continue;
@@ -203,10 +219,13 @@ public final class ServerAiPassengerManager {
 					continue;
 				}
 				try {
-					player.moveTo(ps.x, ps.y, ps.z, (float) Math.toDegrees(ps.yaw) - 90.0F, 0.0F);
-					player.setYHeadRot((float) Math.toDegrees(ps.yaw) - 90.0F);
-					player.setYBodyRot((float) Math.toDegrees(ps.yaw) - 90.0F);
+					player.moveTo(ps.x, ps.y, ps.z, entityYaw, 0.0F);
+					player.setYRot(entityYaw);
+					player.setYHeadRot(entityYaw);
+					player.setYBodyRot(entityYaw);
 					player.setOldPosAndRot();
+					player.setDeltaMovement(Vec3.ZERO);
+					player.setNoGravity(ps.onVehicle);
 					if (!level.addFreshEntity(player)) {
 						cleanupPlayerListMaps(level, player.getUUID());
 						player.discard();
@@ -221,21 +240,129 @@ public final class ServerAiPassengerManager {
 					cleanupPlayerListMaps(level, player.getUUID());
 					continue;
 				}
-				entry = new StateEntry(player);
+				entry = new StateEntry(player, ps.x, ps.y, ps.z, entityYaw, ps.onVehicle);
 				state.entities.put(ps.passengerId, entry);
 				created++;
 			} else {
-				try {
-					final float yaw = (float) Math.toDegrees(ps.yaw) - 90.0F;
-					entry.player.moveTo(ps.x, ps.y, ps.z, yaw, 0.0F);
-					entry.player.setYHeadRot(yaw);
-					entry.player.setYBodyRot(yaw);
-				} catch (Throwable t) {
-					logFailure("update-passenger-" + ps.passengerId, t);
+				// Derive the player-like velocity from consecutive simulator targets so the
+				// vanilla ServerPlayer tick moves the pseudo player smoothly (collisions, step
+				// height, pushing and walk animation all run through Player#tick via doTick()).
+				final double stepX = ps.x - entry.targetX;
+				final double stepY = ps.y - entry.targetY;
+				final double stepZ = ps.z - entry.targetZ;
+				final double stepSquared = stepX * stepX + stepY * stepY + stepZ * stepZ;
+				if (!Double.isFinite(stepSquared) || stepSquared > TELEPORT_SNAP_DISTANCE_SQUARED) {
+					entry.targetX = ps.x;
+					entry.targetY = ps.y;
+					entry.targetZ = ps.z;
+					entry.targetYaw = entityYaw;
+					entry.onVehicle = ps.onVehicle;
+					entry.motionX = 0;
+					entry.motionY = 0;
+					entry.motionZ = 0;
+					entry.snapPending = true;
+				} else {
+					entry.motionX = stepX / SNAPSHOT_INTERVAL_TICKS;
+					entry.motionY = stepY / SNAPSHOT_INTERVAL_TICKS;
+					entry.motionZ = stepZ / SNAPSHOT_INTERVAL_TICKS;
+					entry.targetX = ps.x;
+					entry.targetY = ps.y;
+					entry.targetZ = ps.z;
+					entry.targetYaw = entityYaw;
+					entry.onVehicle = ps.onVehicle;
 				}
 			}
 			entry.lastSeenTick = state.serverTick;
 		}
+	}
+
+	/**
+	 * Advances every registered pseudo player through vanilla's {@code ServerPlayer#doTick()}
+	 * (which runs {@code Player#tick}: gravity, collision, step height, friction, entity
+	 * pushing and the vanilla {@code WalkAnimationState} update) while steering its velocity
+	 * along the TSC snapshot motion. This mirrors how a real player's connection drives a
+	 * ServerPlayer each server tick; the old implementation simply teleported the entity with
+	 * {@code moveTo} and never ran movement or animation ticks.
+	 */
+	private static void advanceMovement(LevelState state) {
+		if (state.entities.isEmpty()) {
+			return;
+		}
+		for (final StateEntry entry : state.entities.values()) {
+			final ServerPlayer player = entry.player;
+			if (player.isRemoved()) {
+				continue;
+			}
+			try {
+				if (entry.snapPending) {
+					player.moveTo(entry.targetX, entry.targetY, entry.targetZ, entry.targetYaw, 0.0F);
+					player.setYRot(entry.targetYaw);
+					player.setYHeadRot(entry.targetYaw);
+					player.setYBodyRot(entry.targetYaw);
+					player.setOldPosAndRot();
+					player.setDeltaMovement(Vec3.ZERO);
+					entry.snapPending = false;
+				}
+				final double errorX = entry.targetX - player.getX();
+				final double errorY = entry.targetY - player.getY();
+				final double errorZ = entry.targetZ - player.getZ();
+				final double errorSquared = errorX * errorX + errorY * errorY + errorZ * errorZ;
+				if (errorSquared > TELEPORT_SNAP_DISTANCE_SQUARED) {
+					player.moveTo(entry.targetX, entry.targetY, entry.targetZ, entry.targetYaw, 0.0F);
+					player.setOldPosAndRot();
+					player.setDeltaMovement(Vec3.ZERO);
+					entry.motionX = 0;
+					entry.motionY = 0;
+					entry.motionZ = 0;
+				} else {
+					final double vx = clampAxis(entry.motionX + errorX * POSITION_CORRECTION);
+					final double vy = clampAxis(entry.motionY + errorY * POSITION_CORRECTION);
+					final double vz = clampAxis(entry.motionZ + errorZ * POSITION_CORRECTION);
+					// On-foot pseudo players run with normal gravity so they land on blocks
+					// through Player#tick (which also sets onGround for step height). On-board
+					// passengers stand on the vehicle (no supporting block), so gravity is
+					// disabled exactly like a real player carried by a vehicle.
+					player.setNoGravity(entry.onVehicle);
+					player.setDeltaMovement(vx, vy, vz);
+					final float yawDelta = Mth.wrapDegrees(entry.targetYaw - player.getYRot());
+					final float newYaw = player.getYRot() + yawDelta * POSITION_CORRECTION;
+					player.setYRot(newYaw);
+					player.setYHeadRot(newYaw);
+					player.setYBodyRot(newYaw);
+					player.doTick();
+				}
+				// Collision/step resolution can leave a small residual; close it with the same
+				// collision-aware movement call rather than a teleport (falls back to a snap
+				// only when fully blocked or far behind).
+				final double residualX = entry.targetX - player.getX();
+				final double residualY = entry.targetY - player.getY();
+				final double residualZ = entry.targetZ - player.getZ();
+				final double residualSquared = residualX * residualX + residualY * residualY + residualZ * residualZ;
+				if (Double.isFinite(residualSquared) && residualSquared > 0.25D && residualSquared <= TELEPORT_SNAP_DISTANCE_SQUARED) {
+					player.move(MoverType.PLAYER, new Vec3(residualX * POSITION_CORRECTION, residualY * POSITION_CORRECTION, residualZ * POSITION_CORRECTION));
+				}
+			} catch (Throwable t) {
+				if (entry.failureLogCooldown <= 0) {
+					entry.failureLogCooldown = 200;
+					logFailure("tick-passenger-" + player.getUUID(), t);
+				} else {
+					entry.failureLogCooldown--;
+				}
+				try {
+					player.moveTo(entry.targetX, entry.targetY, entry.targetZ, entry.targetYaw, 0.0F);
+					player.setOldPosAndRot();
+					player.setDeltaMovement(Vec3.ZERO);
+				} catch (Throwable ignored) {
+				}
+			}
+		}
+	}
+
+	private static double clampAxis(double value) {
+		if (!Double.isFinite(value)) {
+			return 0;
+		}
+		return Math.max(-MAX_STEP_PER_TICK, Math.min(MAX_STEP_PER_TICK, value));
 	}
 
 	private static void pruneStale(LevelState state) {
@@ -290,7 +417,7 @@ public final class ServerAiPassengerManager {
 						if (computePassengerPosition(simulator, passenger, timeMillis, position)) {
 							final double distanceSquared = minPlayerDistanceSquared(realPlayerPositions, position[0], position[1], position[2]);
 							if (distanceSquared <= SEARCH_RADIUS_SQUARED) {
-								candidates.add(new Candidate(new PassengerSnapshot(passenger.getId(), passenger.getName(), position[0], position[1], position[2], position[3], distanceSquared), distanceSquared));
+								candidates.add(new Candidate(new PassengerSnapshot(passenger.getId(), passenger.getName(), position[0], position[1], position[2], position[3], distanceSquared, passenger.getVehicleCarNumber() >= 0), distanceSquared));
 							}
 						}
 					} catch (Throwable t) {
@@ -493,7 +620,7 @@ public final class ServerAiPassengerManager {
 		MTR.LOGGER.warn("[ai-passenger] {} failed", key, t);
 	}
 
-	private record PassengerSnapshot(long passengerId, @Nullable String name, double x, double y, double z, double yaw, double distanceSquared) {
+	private record PassengerSnapshot(long passengerId, @Nullable String name, double x, double y, double z, double yaw, double distanceSquared, boolean onVehicle) {
 	}
 
 	private record Candidate(PassengerSnapshot snapshot, double distanceSquared) {
@@ -505,9 +632,24 @@ public final class ServerAiPassengerManager {
 	private static final class StateEntry {
 		private final ServerPlayer player;
 		private long lastSeenTick;
+		private double targetX;
+		private double targetY;
+		private double targetZ;
+		private float targetYaw;
+		private double motionX;
+		private double motionY;
+		private double motionZ;
+		private boolean onVehicle;
+		private boolean snapPending;
+		private int failureLogCooldown;
 
-		private StateEntry(ServerPlayer player) {
+		private StateEntry(ServerPlayer player, double targetX, double targetY, double targetZ, float targetYaw, boolean onVehicle) {
 			this.player = player;
+			this.targetX = targetX;
+			this.targetY = targetY;
+			this.targetZ = targetZ;
+			this.targetYaw = targetYaw;
+			this.onVehicle = onVehicle;
 		}
 	}
 

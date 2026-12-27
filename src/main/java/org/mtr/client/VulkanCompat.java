@@ -1,9 +1,13 @@
 package org.mtr.client;
 
 import org.jspecify.annotations.Nullable;
+import org.mtr.MTR;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 /**
  * Detects whether <a href="https://github.com/xCollateral/VulkanMod">VulkanMod</a> is driving the renderer.
@@ -565,6 +569,48 @@ public final class VulkanCompat {
                         return 0xF000F0;
                 }
                 return BERYL_STATIC_EXTERIOR_BLOCK_LIGHT << 20 | 0xF0;
+        }
+
+
+        /**
+         * One-shot startup diagnostic for the Radiance 0.1.6 native startup crash.
+         *
+         * <p>Radiance's native {@code core.dll} is linked against the current MSVC v14
+         * runtime. Some Zulu JDKs bundle an older {@code msvcp140.dll} /
+         * {@code vcruntime140*.dll} in {@code <JDK>/bin}; Windows loads that copy for
+         * every DLL in the process (the JVM already loaded it at launch), and the C++
+         * ABI mismatch inside the Radiance renderer surfaces as an uncaught C++ exception
+         * ({@code EXCEPTION_UNCAUGHT_CXX_EXCEPTION}) in native frames such as
+         * {@code OpenGLUiProxy.completeResize()} or {@code Pipeline.getAttributes()},
+         * killing the JVM before the world or even minecraft initialises. This is not
+         * fixable from inside the JVM (the stale module is already mapped), so detect
+         * the configuration and log the exact remediation instead of a silent native
+         * crash. Official Radiance README: "Windows fix: JDK runtime libraries".</p>
+         */
+        public static void warnIfRadianceJdkRuntimeShadowed() {
+                if (!isRadianceActive()) {
+                        return;
+                }
+                try {
+                        final String javaHome = System.getProperty("java.home");
+                        if (javaHome == null || javaHome.isEmpty()) {
+                                return;
+                        }
+                        final Path bundledDir = Paths.get(javaHome, "bin");
+                        final Path bundledMsvcp = bundledDir.resolve("msvcp140.dll");
+                        final String systemRoot = System.getenv("SystemRoot");
+                        if (!Files.isRegularFile(bundledMsvcp) || systemRoot == null) {
+                                return;
+                        }
+                        final Path systemMsvcp = Paths.get(systemRoot, "System32", "msvcp140.dll");
+                        if (!Files.isRegularFile(systemMsvcp) || Files.size(bundledMsvcp) >= Files.size(systemMsvcp)) {
+                                return;
+                        }
+                        MTR.LOGGER.error("[compat] Radiance is installed but this JDK bundles an older MSVC runtime: {} ({} bytes) is loaded instead of {} ({} bytes). Radiance's core.dll throws uncaught C++ exceptions at startup with this mismatch. Rename msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll in {} to *.bak (or update the JDK / repair the Microsoft Visual C++ v14 x64 Redistributable), then restart the launcher.",
+                                bundledMsvcp, Files.size(bundledMsvcp), systemMsvcp, Files.size(systemMsvcp), bundledDir);
+                } catch (Throwable ignored) {
+                        // Diagnostic only: never let a probe failure affect startup.
+                }
         }
 
         private VulkanCompat() {

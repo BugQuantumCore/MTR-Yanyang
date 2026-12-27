@@ -21,6 +21,12 @@ public final class NeoForgeAiPassengerPlayer extends FakePlayer implements AiPas
 	public boolean broadcastToPlayer(ServerPlayer player) {
 		return false;
 	}
+
+	// Transient simulator projections: never persist into the level save.
+	@Override
+	public boolean shouldBeSaved() {
+		return false;
+	}
 }
 
 *///? }

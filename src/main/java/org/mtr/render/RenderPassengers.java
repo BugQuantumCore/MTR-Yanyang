@@ -520,26 +520,28 @@ public class RenderPassengers {
 		}
 
 		if (clientWorld != null && CullingHelper.getDistanceFromCamera(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z) <= minecraftClient.levelRenderer.getLastViewDistance() * 16) {
-			// Expose the visible passenger as a real minecraft:player entity in the client level
-			// (mod discovery, interaction, minimaps) while the MTR model renderer draws it.
+			// Expose the visible passenger as a real minecraft:player entity in the client level.
+			// It is rendered by the vanilla player renderer from its own synced position,
+			// rotation, velocity and walk animation (ordinary player model, skin, hitbox,
+			// picking and name tag), so no second MTR model draw is scheduled here.
 			final AiPassengerEntity aiEntity = AiPassengerEntityManager.getOrCreate(clientWorld, passenger);
 			if (aiEntity != null) {
 				final float entityYaw = (float) (Math.toDegrees(smoothedPositionAndYaw.yaw) - 90.0D);
-				aiEntity.syncState(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z, entityYaw, 0.0F, smoothedPositionAndYaw.speed);
+				aiEntity.syncState(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z, entityYaw, 0.0F);
 				AiPassengerEntityManager.touch(aiEntity);
+			} else {
+				// Fallback only when the entity could not be registered: keep the old
+				// directly scheduled MTR model renderer so the passenger is never invisible.
+				MainRenderer.scheduleRender(QueuedRenderLayer.EXTERIOR, (matrixStack, vertexConsumer, offset) -> {
+					matrixStack.pushPose();
+					matrixStack.translate(smoothedPositionAndYaw.x - offset.x, smoothedPositionAndYaw.y - offset.y, smoothedPositionAndYaw.z - offset.z);
+					Drawing.rotateYRadians(matrixStack, (float) (Math.PI / 2 - smoothedPositionAndYaw.yaw));
+					final BlockPos blockPos = BlockPos.containing(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z);
+					final int light = LightTexture.pack(clientWorld.getBrightness(LightLayer.BLOCK, blockPos), clientWorld.getBrightness(LightLayer.SKY, blockPos));
+					PassengerModelRenderer.renderPassenger(clientWorld, passenger, smoothedPositionAndYaw.speed, matrixStack, minecraftClient.renderBuffers().bufferSource(), light);
+					matrixStack.popPose();
+				});
 			}
-			MainRenderer.scheduleRender(QueuedRenderLayer.EXTERIOR, (matrixStack, vertexConsumer, offset) -> {
-				matrixStack.pushPose();
-				matrixStack.translate(smoothedPositionAndYaw.x - offset.x, smoothedPositionAndYaw.y - offset.y, smoothedPositionAndYaw.z - offset.z);
-				Drawing.rotateYRadians(matrixStack, (float) (Math.PI / 2 - smoothedPositionAndYaw.yaw));
-				final BlockPos blockPos = BlockPos.containing(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z);
-				final int light = LightTexture.pack(clientWorld.getBrightness(LightLayer.BLOCK, blockPos), clientWorld.getBrightness(LightLayer.SKY, blockPos));
-				// Rendered directly through the model renderer (walk cycle, idle head movement,
-				// phone pose, skin) instead of the entity render dispatcher. The expected matrix
-				// state on entry is identical to what the dispatcher call expected.
-				PassengerModelRenderer.renderPassenger(clientWorld, passenger, smoothedPositionAndYaw.speed, matrixStack, minecraftClient.renderBuffers().bufferSource(), light);
-				matrixStack.popPose();
-			});
 		}
 	}
 
