@@ -1,0 +1,79 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "dev.kikugie",
+    "module": "stonecutter",
+    "version": "0.10-alpha.8",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.7.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "shadowRuntimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "shadowed",
+        "org.gradle.jvm.version": 25,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "stonecutter-0.10-alpha.8.jar",
+          "url": "stonecutter-0.10-alpha.8.jar",
+          "size": 6825310,
+          "sha512": "43640773c21c07a4ca31619545cfbbf098f619777dea3df71b6c4a57528a21ebb554707ad938a89f18e333cb442acb2022fc08da43ef90a04a0b239ba3b326d7",
+          "sha256": "20c7cc26bb89a3d80b51e98ee4e8d04282d30c615c4e2141ceacd68d4048695c",
+          "sha1": "b3825cabfcd90af31db335b802ec4c16845a540a",
+          "md5": "f79ce60f857024223c6ad675d98fd21b"
+        }
+      ]
+    },
+    {
+      "name": "sourcesElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "stonecutter-0.10-alpha.8-sources.jar",
+          "url": "stonecutter-0.10-alpha.8-sources.jar",
+          "size": 98399,
+          "sha512": "73fa900f4091d0a41d5ac531caf15bb63ce91d2cbfea4441fc7d5ad49537aa29f4fb53250e8368a507096d5cf7c4705ae690d7fd0b2baf8d68f60da0fbc93771",
+          "sha256": "e8898b3c4ac075289ae32054f37efdaee983e65bc1946fc0891873fa96ae728d",
+          "sha1": "6d8baccece536b57396fc61f635110e48c82c4d5",
+          "md5": "63e194a202746f95d349a365eba7d9a3"
+        }
+      ]
+    },
+    {
+      "name": "javadocElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "stonecutter-0.10-alpha.8-javadoc.jar",
+          "url": "stonecutter-0.10-alpha.8-javadoc.jar",
+          "size": 261,
+          "sha512": "1487e5a20c9e4d74f298e07c42e96a61be11b7a768c3fbc199ee138cd68e1fc2267d1cfe3f11f288acc05df755315344d052cc5f6f751f126ab4fe1caa5125ea",
+          "sha256": "c6deada2fac53b8ea6523dbda77597b128006674616f140f04df23264c6d1aa3",
+          "sha1": "2ad14aed781c4a73ed4dbb421966d408a0a06686",
+          "md5": "f43436d6bec321290f6af228ad602604"
+        }
+      ]
+    }
+  ]
+}

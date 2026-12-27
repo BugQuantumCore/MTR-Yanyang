@@ -1,5 +1,13 @@
 pluginManagement {
 	repositories {
+		// Stonecutter 0.10-alpha.8 is vendored (Maven repository layout, matching
+		// the published artifact checksums) so CI does not depend on
+		// maven.kikugie.dev, which intermittently times out and failed every
+		// build target during the yanyang.30 build. The remote repositories
+		// remain below for any other plugin or future version bump.
+		maven {
+			url = uri(rootDir.resolve("gradle/vendor-maven"))
+		}
 		gradlePluginPortal()
 		maven("https://maven.kikugie.dev/releases")
 		maven("https://maven.kikugie.dev/snapshots")
