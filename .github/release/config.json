@@ -1,8 +1,8 @@
 {
-  "run_id": "52047852908",
-  "source_sha": "6432912d025305383e2f52719616ef252fc27827",
-  "tag": "4.1.0-beta-2.yanyang.29",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.29 — 创建器修复、Sodium 顶点写入、TSC 空间索引与 AI 乘客 minecraft:player 实体",
+  "run_id": "52071470494",
+  "source_sha": "16501288eed2b902c198ccd7d15c196926d8ac41",
+  "tag": "4.1.0-beta-2.yanyang.30",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.30 — Sodium 模型竞态、Beryl 轨道光照、Radiance 启动诊断与普通玩家化 AI 乘客",
   "notes_file": "notes.md",
   "prerelease": false
 }
