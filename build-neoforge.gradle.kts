@@ -9,7 +9,6 @@ import java.util.zip.ZipFile
 
 plugins {
         id("net.neoforged.moddev")
-        id("dev.kikugie.fletching-table.neoforge") version "0.1.0-alpha.23"
         id("io.freefair.lombok") version "9.8.2"
         id("com.gradleup.shadow") version "9.6.1"
 }

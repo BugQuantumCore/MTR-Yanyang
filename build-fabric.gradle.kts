@@ -7,7 +7,6 @@ import java.util.zip.ZipFile
 
 plugins {
 	id("net.fabricmc.fabric-loom-remap")
-	id("dev.kikugie.fletching-table.fabric") version "0.1.0-alpha.23"
 	id("io.freefair.lombok") version "9.8.2"
 	id("com.gradleup.shadow") version "9.6.1"
 }
@@ -116,7 +115,14 @@ dependencies {
 
 	modImplementation("net.fabricmc:fabric-loader:${property("dependency.fabric_loader")}")
 	modImplementation("net.fabricmc.fabric-api:fabric-api:${property("dependency.fabric_api")}")
-	modImplementation(fletchingTable.modrinth("modmenu", sc.current.version))
+	// Explicit Modrinth coordinates (previously resolved dynamically by the
+	// vendored-away fletching-table plugin, whose Maven host is unreachable).
+	// Version-number coordinates are stable on api.modrinth.com/maven.
+	val modMenuVersion = when (sc.current.version) {
+		"1.21.4" -> "13.0.4"
+		else -> "11.0.5"
+	}
+	modImplementation("maven.modrinth:modmenu:$modMenuVersion")
 	modImplementationAndInclude("gg.essential:universalcraft-${property("dependency.universal_craft_minecraft")}-fabric:${property("dependency.universal_craft")}")
 
 	implementationAndShadow("org.mtr:transport-simulation-core:+")
