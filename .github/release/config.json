@@ -1,8 +1,8 @@
 {
-  "run_id": "51557930259",
-  "source_sha": "9b6a8dbe81e82d036433c24131d90b57d72658ee",
-  "tag": "4.1.0-beta-2.yanyang.28",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.28 — 手动驾驶修复与资源缓存/GC 优化",
+  "run_id": "52047852908",
+  "source_sha": "6432912d025305383e2f52719616ef252fc27827",
+  "tag": "4.1.0-beta-2.yanyang.29",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.29 — 创建器修复、Sodium 顶点写入、TSC 空间索引与 AI 乘客 minecraft:player 实体",
   "notes_file": "notes.md",
   "prerelease": false
 }
