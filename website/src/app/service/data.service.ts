@@ -110,11 +110,7 @@ export class DataService {
 		const sequence = ++this.requestSequence;
 		request.pipe(catchError((error: any) => {
 			const serverError = error?.error;
-			const message = typeof serverError === "string" && serverError.trim()
-				? serverError.trim()
-				: typeof serverError?.error === "string" ? serverError.error
-				: typeof serverError?.message === "string" ? serverError.message
-				: error?.message ? `${error.message}` : "请求失败";
+			const message = DataService.extractErrorMessage(error);
 			this.errorMessage = message;
 			// A failed action keeps the current editor state and shows the server's message;
 			// only a failed initial load has no UI to keep.
@@ -142,9 +138,30 @@ export class DataService {
 	}
 
 	public static getUrl(endpoint: string) {
-		// Resolve against <base href> / the current document directory instead of
-		// blindly chopping 8 characters off the pathname (which broke when the app
-		// was opened as /creator/index.html).
-		return new URL(`mtr/api/creator/${endpoint}`, document.baseURI).toString();
+		// The creator API is mounted at the webserver root (/mtr/api/creator/*), not
+		// below /creator/. Resolving against document.baseURI put requests under
+		// /creator/... (caught by the creator static servlet and answered with HTML),
+		// so resolve against the origin explicitly instead.
+		return `${document.location.origin}/mtr/api/creator/${endpoint}`;
+	}
+
+	private static extractErrorMessage(error: any): string {
+		const serverError = error?.error;
+		if (typeof serverError === "string" && serverError.trim()) {
+			return serverError.trim();
+		}
+		if (serverError && typeof serverError === "object") {
+			if (typeof serverError.error === "string" && serverError.error.trim()) {
+				return serverError.error.trim();
+			}
+			if (typeof serverError.message === "string" && serverError.message.trim()) {
+				return serverError.message.trim();
+			}
+		}
+		const status = typeof error?.status === "number" ? ` (HTTP ${error.status})` : "";
+		if (error?.statusText) {
+			return `请求失败：${error.statusText}${status}`;
+		}
+		return `${error?.message ?? "请求失败"}${error?.message && status ? status : ""}`;
 	}
 }

@@ -68,7 +68,7 @@ public final class ResourcePackCreatorOperationServlet extends AbstractResourceP
 				returnStandardResponse(httpServletResponse, asyncContext, null);
 				break;
 			default:
-				returnErrorResponse(httpServletResponse, asyncContext);
+				returnErrorResponse(httpServletResponse, asyncContext, "未知的创建器操作");
 				break;
 		}
 	}
@@ -82,7 +82,7 @@ public final class ResourcePackCreatorOperationServlet extends AbstractResourceP
 		if ("/update".equals(httpServletRequest.getPathInfo())) {
 			update(httpServletRequest, httpServletResponse, asyncContext);
 		} else {
-			returnErrorResponse(httpServletResponse, asyncContext);
+			returnErrorResponse(httpServletResponse, asyncContext, "未知的创建器更新请求");
 		}
 	}
 
@@ -114,7 +114,7 @@ public final class ResourcePackCreatorOperationServlet extends AbstractResourceP
 			returnStandardResponse(httpServletResponse, asyncContext, httpServletRequest.getParameter("id"));
 		} catch (Exception e) {
 			MTR.LOGGER.error("", e);
-			returnErrorResponse(httpServletResponse, asyncContext);
+			returnErrorResponse(httpServletResponse, asyncContext, "更新请求内容无效：" + e.getMessage());
 		}
 	}
 
@@ -128,7 +128,7 @@ public final class ResourcePackCreatorOperationServlet extends AbstractResourceP
 		final boolean legacyConstantPlaybackSpeed = "true".equalsIgnoreCase(httpServletRequest.getParameter("constant-playback-speed"));
 
 		if (id == null || type == null || mode == null) {
-			returnErrorResponse(httpServletResponse, asyncContext);
+			returnErrorResponse(httpServletResponse, asyncContext, "试听请求缺少音效 id/type/mode 参数");
 			return;
 		}
 

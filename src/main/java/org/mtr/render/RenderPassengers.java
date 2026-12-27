@@ -7,6 +7,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LightLayer;
 import org.jspecify.annotations.Nullable;
 import net.minecraft.world.level.levelgen.Heightmap;
+import org.mtr.client.AiPassengerEntity;
+import org.mtr.client.AiPassengerEntityManager;
 import org.mtr.client.MinecraftClientData;
 import org.mtr.core.data.*;
 import org.mtr.core.tool.Utilities;
@@ -105,6 +107,11 @@ public class RenderPassengers {
 			clear();
 			cachedCollisionLevel = clientWorld;
 		}
+		if (clientWorld == null) {
+			AiPassengerEntityManager.clear();
+			return;
+		}
+		AiPassengerEntityManager.startFrame(clientWorld);
 
 		if (passengers != null) {
 			passengers.forEach(passenger -> {
@@ -223,6 +230,8 @@ public class RenderPassengers {
 			});
 		}
 
+		// Remove AI passenger entities that were not rendered this frame any more.
+		AiPassengerEntityManager.endFrame();
 		// Publish the collision boxes gathered this frame (also prunes stale ones).
 		PassengerCollisions.endFrame();
 	}
@@ -230,6 +239,7 @@ public class RenderPassengers {
 	/** Releases client-world references even when disconnect stops all world rendering. */
 	public static void clear() {
 		cachedCollisionLevel = null;
+		AiPassengerEntityManager.clear();
 		PassengerCollisions.clear();
 		SMOOTHED_POSITIONS.clear();
 		GROUND_SCAN_CACHE.clear();
@@ -510,6 +520,14 @@ public class RenderPassengers {
 		}
 
 		if (clientWorld != null && CullingHelper.getDistanceFromCamera(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z) <= minecraftClient.levelRenderer.getLastViewDistance() * 16) {
+			// Expose the visible passenger as a real minecraft:player entity in the client level
+			// (mod discovery, interaction, minimaps) while the MTR model renderer draws it.
+			final AiPassengerEntity aiEntity = AiPassengerEntityManager.getOrCreate(clientWorld, passenger);
+			if (aiEntity != null) {
+				final float entityYaw = (float) (Math.toDegrees(smoothedPositionAndYaw.yaw) - 90.0D);
+				aiEntity.syncState(smoothedPositionAndYaw.x, smoothedPositionAndYaw.y, smoothedPositionAndYaw.z, entityYaw, 0.0F, smoothedPositionAndYaw.speed);
+				AiPassengerEntityManager.touch(aiEntity);
+			}
 			MainRenderer.scheduleRender(QueuedRenderLayer.EXTERIOR, (matrixStack, vertexConsumer, offset) -> {
 				matrixStack.pushPose();
 				matrixStack.translate(smoothedPositionAndYaw.x - offset.x, smoothedPositionAndYaw.y - offset.y, smoothedPositionAndYaw.z - offset.z);

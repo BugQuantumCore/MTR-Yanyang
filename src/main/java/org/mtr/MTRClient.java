@@ -616,20 +616,39 @@ public final class MTRClient {
                         final AsyncContext asyncContext = httpServletRequest.startAsync();
                         asyncContext.setTimeout(0);
 
-                        final String requestUri = httpServletRequest.getRequestURI();
-                        if (requestUri.startsWith(expectedPath)) {
-                                final String path = removeLastSlash(requestUri.replace(expectedPath, ""));
-                                final String newPath = path.isEmpty() ? "index.html" : path;
-                                final String content = contentProvider.apply(newPath);
-                                if (content == null) {
-                                        // Show a clear error page instead of redirecting to ".." (the Transport System Map)
-                                        ServletBase.sendResponse(httpServletResponse, asyncContext, CREATOR_UNAVAILABLE_PAGE, ServletBase.getMimeType("index.html"), HttpResponseStatus.OK);
+                        try {
+                                final String requestUri = httpServletRequest.getRequestURI();
+                                if (requestUri.startsWith(expectedPath)) {
+                                        // Strip only the mount prefix once. String#replace removed every occurrence,
+                                        // so a path that itself contained "/creator/" (or an encoded duplicate)
+                                        // was mangled into an unknown resource key.
+                                        final String path = removeLastSlash(requestUri.substring(expectedPath.length()));
+                                        final String newPath = path.isEmpty() ? "index.html" : path;
+                                        if (newPath.contains("..") || newPath.startsWith("/") || newPath.indexOf('\\') >= 0) {
+                                                ServletBase.sendResponse(httpServletResponse, asyncContext, "Not Found", "text/plain; charset=UTF-8", HttpResponseStatus.NOT_FOUND);
+                                                return;
+                                        }
+                                        final String content = contentProvider.apply(newPath);
+                                        if (content == null) {
+                                                if ("index.html".equals(newPath)) {
+                                                        // Show a clear error page instead of redirecting to ".." (the Transport System Map)
+                                                        ServletBase.sendResponse(httpServletResponse, asyncContext, CREATOR_UNAVAILABLE_PAGE, "text/html; charset=UTF-8", HttpResponseStatus.OK);
+                                                } else {
+                                                        // Missing scripts/styles must be a real 404: returning the HTML
+                                                        // fallback page with 200 turned every asset failure into a
+                                                        // blank page with only a JS syntax error in the console.
+                                                        ServletBase.sendResponse(httpServletResponse, asyncContext, "Not Found", "text/plain; charset=UTF-8", HttpResponseStatus.NOT_FOUND);
+                                                }
+                                        } else {
+                                                ServletBase.sendResponse(httpServletResponse, asyncContext, content, ServletBase.getMimeType(newPath), HttpResponseStatus.OK);
+                                        }
                                 } else {
-                                        ServletBase.sendResponse(httpServletResponse, asyncContext, content, ServletBase.getMimeType(newPath), HttpResponseStatus.OK);
+                                        // Redirect "/creator" (no trailing slash) to "/creator/" instead of ".." (which went to the Transport System Map)
+                                        ServletBase.sendResponse(httpServletResponse, asyncContext, expectedPath, "", HttpResponseStatus.REDIRECT);
                                 }
-                        } else {
-                                // Redirect "/creator" (no trailing slash) to "/creator/" instead of ".." (which went to the Transport System Map)
-                                ServletBase.sendResponse(httpServletResponse, asyncContext, expectedPath, "", HttpResponseStatus.REDIRECT);
+                        } catch (Throwable t) {
+                                MTR.LOGGER.error("Failed to serve Resource Pack Creator resource {}", httpServletRequest.getRequestURI(), t);
+                                ServletBase.sendResponse(httpServletResponse, asyncContext, "Internal Server Error", "text/plain; charset=UTF-8", HttpResponseStatus.INTERNAL_SERVER_ERROR);
                         }
                 }
 

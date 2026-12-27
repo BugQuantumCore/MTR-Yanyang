@@ -39,6 +39,7 @@ import org.mtr.core.tool.Utilities;
 import org.mtr.core.tool.Vector;
 import org.mtr.data.ArrivalsCacheServer;
 import org.mtr.data.RailActionModule;
+import org.mtr.data.ServerAiPassengerManager;
 import org.mtr.data.ServerRailPaths;
 import org.mtr.generated.lang.TranslationProvider;
 import org.mtr.libraries.com.google.gson.JsonElement;
@@ -293,6 +294,7 @@ public final class MTR {
 
                 EventRegistryServer.registerServerStopping(minecraftServer -> {
                         ArrivalsCacheServer.clearAll();
+                        ServerAiPassengerManager.clearAll();
                         org.mtr.data.SimulationConflicts.clear();
                         ServerRailPaths.stop();
                         if (main != null) {
@@ -343,6 +345,11 @@ public final class MTR {
                         if (railActionModule != null) {
                                 railActionModule.tick();
                         }
+                        try {
+                                ServerAiPassengerManager.tick(serverWorld, getSimulatorForWorld(serverWorld));
+                        } catch (Throwable t) {
+                                LOGGER.warn("AI passenger server entity update failed for {}", getWorldId(serverWorld), t);
+                        }
 
                         if (main != null) {
                                 final String dimension = getWorldId(serverWorld);
@@ -355,6 +362,21 @@ public final class MTR {
                         RIDING_PLAYERS.remove(serverPlayerEntity.getUUID());
                         PacketBufferReceiver.clear(serverPlayerEntity);
                 });
+        }
+
+        @Nullable
+        private static Simulator getSimulatorForWorld(ServerLevel serverWorld) {
+                final Main mainInstance = main;
+                if (mainInstance == null) {
+                        return null;
+                }
+                final String dimension = getWorldId(serverWorld);
+                for (final Simulator simulator : mainInstance.getSimulators()) {
+                        if (dimension.equals(simulator.dimension)) {
+                                return simulator;
+                        }
+                }
+                return null;
         }
 
         public static void getRailActionModule(ServerLevel serverWorld, Consumer<RailActionModule> consumer) {

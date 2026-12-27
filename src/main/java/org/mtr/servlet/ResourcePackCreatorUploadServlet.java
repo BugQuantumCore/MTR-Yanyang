@@ -60,7 +60,7 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 				export(httpServletRequest, httpServletResponse, asyncContext);
 				break;
 			default:
-				returnErrorResponse(httpServletResponse, asyncContext);
+				returnErrorResponse(httpServletResponse, asyncContext, "未知的创建器请求");
 				break;
 		}
 	}
@@ -82,7 +82,7 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 				uploadResource(httpServletRequest, httpServletResponse, asyncContext);
 				break;
 			default:
-				returnErrorResponse(httpServletResponse, asyncContext);
+				returnErrorResponse(httpServletResponse, asyncContext, "未知的创建器请求");
 				break;
 		}
 	}
@@ -117,26 +117,30 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 
 	private static void uploadZip(HttpServletRequest httpServletRequest, HttpServletResponse httpServletResponse, AsyncContext asyncContext) {
 		try {
-			long uploadedBytes = 0;
-			int uploadedEntries = 0;
 			for (final Part part : httpServletRequest.getParts()) {
 				MTR.LOGGER.info("Processing {} uploaded from the Resource Pack Creator", part.getSubmittedFileName());
 				JsonObject customResourcesObject = null;
 				final Object2ObjectAVLTreeMap<String, String> jsonCache = new Object2ObjectAVLTreeMap<>();
 				final ObjectArrayList<PendingResource> pendingResources = new ObjectArrayList<>();
 				String lastNameRead = "";
+				long uploadedBytes = 0;
+				int uploadedEntries = 0;
 
 				try (final ZipInputStream zipInputStream = new ZipInputStream(part.getInputStream())) {
 					ZipEntry zipEntry;
 
 					while ((zipEntry = zipInputStream.getNextEntry()) != null) {
 						if (++uploadedEntries > MAX_UPLOAD_ENTRIES) {
-							throw new IOException("Resource pack contains too many entries");
+							throw new IOException("资源包条目数量超过上限（" + MAX_UPLOAD_ENTRIES + "）");
 						}
 						final String name = pathToIdentifier(zipEntry.getName());
 						lastNameRead = name;
 						MTR.LOGGER.debug("Reading {}", name);
-						final byte[] bytes = ResourcePackFileHelper.readBounded(zipInputStream, Math.min(MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_BYTES - uploadedBytes));
+						final long remaining = MAX_UPLOAD_BYTES - uploadedBytes;
+						if (remaining <= 0) {
+							throw new IOException("资源包解压后大小超过上限（" + MAX_UPLOAD_BYTES + " 字节）");
+						}
+						final byte[] bytes = ResourcePackFileHelper.readBounded(zipInputStream, Math.min(MAX_UPLOAD_FILE_BYTES, remaining));
 						uploadedBytes += bytes.length;
 						final String content = name.endsWith(".png") ? "" : new String(bytes, StandardCharsets.UTF_8);
 
@@ -153,32 +157,43 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 				} catch (Exception e) {
 					MTR.LOGGER.error("Processing {} failed; last successful file read was {}", part.getSubmittedFileName(), lastNameRead);
 					MTR.LOGGER.error("", e);
-					returnErrorResponse(httpServletResponse, asyncContext);
+					returnErrorResponse(httpServletResponse, asyncContext, "无法读取上传的压缩包：" + e.getMessage());
 					return;
 				}
 
 				if (customResourcesObject == null) {
-					break;
+					// No reset here: an archive that is not a creator export must leave the
+					// current session (and its backup) completely untouched.
+					returnErrorResponse(httpServletResponse, asyncContext, "压缩包中缺少资源包创建器导出文件 " + MTR.MOD_ID + ":" + CustomResourceLoader.CUSTOM_RESOURCES_ID + ".json");
+					return;
 				}
 
-				// Archive is valid: replace the current session now (not before validation).
-				reset();
 				final JsonObject newCustomResourcesObject = customResourcesObject;
 				final Minecraft minecraftClient = Minecraft.getInstance();
-				minecraftClient.execute(() -> UMinecraft.setCurrentScreenObj(new ReloadCustomResourcesScreen(() -> {
+				minecraftClient.execute(() -> {
+					// Convert/build the replacement wrapper BEFORE clearing the current session.
+					// A malformed but parseable export used to reach reset() first and then
+					// throw during conversion, discarding all unsaved work.
 					final ObjectArrayList<VehicleResourceWrapper> vehicles = new ObjectArrayList<>();
-					CustomResourcesConverter.convert(newCustomResourcesObject, identifier -> jsonCache.getOrDefault(identifier.toString(), ResourceManagerHelper.readResource(identifier))).iterateVehicles(vehicleResource -> vehicles.add(vehicleResource.toVehicleResourceWrapper()));
+					try {
+						CustomResourcesConverter.convert(newCustomResourcesObject, identifier -> jsonCache.getOrDefault(identifier.toString(), ResourceManagerHelper.readResource(identifier))).iterateVehicles(vehicleResource -> vehicles.add(vehicleResource.toVehicleResourceWrapper()));
+					} catch (Throwable t) {
+						MTR.LOGGER.error("Failed to convert uploaded resource pack", t);
+						returnErrorResponse(httpServletResponse, asyncContext, "资源包内容格式无效，当前会话已保留");
+						return;
+					}
+					reset();
 					resourceWrapper = new ResourceWrapper(vehicles, new ObjectArrayList<>(), new ObjectArrayList<>(), CustomResourceLoader.getMinecraftModelResources(), CustomResourceLoader.getTextureResources());
 					pendingResources.forEach(resource -> uploadResource(resource.name(), resource.bytes(), resource.content()));
 					returnStandardResponse(httpServletResponse, asyncContext, "");
-				})));
+				});
 				return;
 			}
 		} catch (Exception e) {
 			MTR.LOGGER.error("", e);
 		}
 
-		returnErrorResponse(httpServletResponse, asyncContext);
+		returnErrorResponse(httpServletResponse, asyncContext, "没有收到有效的压缩包上传");
 	}
 
 	private static void uploadResource(HttpServletRequest httpServletRequest, HttpServletResponse httpServletResponse, AsyncContext asyncContext) {
@@ -202,10 +217,12 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 				return;
 			} catch (Exception e) {
 				MTR.LOGGER.error("", e);
+				returnErrorResponse(httpServletResponse, asyncContext, "资源上传失败：" + e.getMessage());
+				return;
 			}
 		}
 
-		returnErrorResponse(httpServletResponse, asyncContext);
+		returnErrorResponse(httpServletResponse, asyncContext, "创建器尚未加载资源包，无法上传资源");
 	}
 
 	private static void export(HttpServletRequest httpServletRequest, HttpServletResponse httpServletResponse, AsyncContext asyncContext) {
@@ -218,7 +235,7 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 			try {
 				filePath = ResourcePackFileHelper.exportPath(resourcePackFolder, name, DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now()));
 			} catch (IllegalArgumentException e) {
-				returnErrorResponse(httpServletResponse, asyncContext);
+				returnErrorResponse(httpServletResponse, asyncContext, "导出名称或描述无效：" + e.getMessage());
 				return;
 			}
 			final JsonObject vehiclesFlattened = resourceWrapper.flatten();
@@ -270,7 +287,7 @@ public final class ResourcePackCreatorUploadServlet extends AbstractResourcePack
 
 			returnStandardResponse(httpServletResponse, asyncContext, null);
 		} else {
-			returnErrorResponse(httpServletResponse, asyncContext);
+			returnErrorResponse(httpServletResponse, asyncContext, "当前没有可导出的资源包或缺少名称/描述");
 		}
 	}
 

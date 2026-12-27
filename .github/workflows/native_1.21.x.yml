@@ -421,8 +421,8 @@ jobs:
           # repository as tsc-1.21.x — every TSC change is a real commit on
           # that branch, so there is no patch to apply at build time.
           repository: BugQuantumCore/MTR-Yanyang
-          # circularClamp guards (yanyang.22) + the simulator-list accessor for the in-game conflict panel; immutable for reproducible builds.
-          ref: '1eb57b700ead90b3af3aa368e2ca2314700c653c'
+          # circularClamp guards (yanyang.22) + simulator-list accessor + rail spatial index / instant-deploy positions / startup isolation (yanyang.29); immutable for reproducible builds.
+          ref: '33a2fa689b8fb456248e46b98b5a9a7d60f7655b'
           path: Transport-Simulation-Core
 
       - name: Download natives

@@ -17,6 +17,8 @@ import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
 import org.mtr.client.*;
+import org.mtr.client.AiPassengerEntity;
+import org.mtr.client.AiPassengerEntityManager;
 import org.mtr.config.Config;
 import org.mtr.core.data.Passenger;
 import org.mtr.core.data.Vehicle;
@@ -72,6 +74,7 @@ public final class RenderVehicles {
                 if (clientWorld == null || clientPlayerEntity == null) {
                         return;
                 }
+                AiPassengerEntityManager.startFrame(clientWorld);
 
                 final double renderDistance = minecraftClient.levelRenderer.getLastViewDistance() * 16;
                 final Vec3 cameraPosition = minecraftClient.gameRenderer.getMainCamera().getPosition();
@@ -431,10 +434,12 @@ public final class RenderVehicles {
                                                                                 );
                                                                         });
                                                                         if (vehiclePosition != null) {
-                                                                                final RemotePlayer remotePlayer = PassengerRenderCache.getEntity(clientWorld, passenger);
-                                                                                // Standing on the vehicle — rendered through the model renderer (idle head
-                                                                                // movement, phone pose for a deterministic subset, skin), no walk cycle.
-                                                                                renderPlayer(remotePlayer, passenger, -1, gangwayConnectionFloor1.minZ, gangwayConnectionFloor2.maxZ, new Vec3(vehiclePosition.x(), vehiclePosition.y(), vehiclePosition.z()), vehiclePosition.yawOffset() + absoluteVehicleCarPositionAndRotation.yaw, oscillationAmount, offsetVector, offsetRotation, absoluteVehicleCarPositionAndRotation, ridingCarPositionAndRotation, cameraShakeOffset);
+                                                                                final AiPassengerEntity aiPassengerEntity = AiPassengerEntityManager.getOrCreate(clientWorld, passenger);
+                                                                                if (aiPassengerEntity != null) {
+                                                                                        // Real minecraft:player standee entity (added to the client level for mods), while MTR's
+                                                                                        // model renderer keeps drawing the standing pose and skin.
+                                                                                        renderPlayer(aiPassengerEntity, passenger, -1, gangwayConnectionFloor1.minZ, gangwayConnectionFloor2.maxZ, new Vec3(vehiclePosition.x(), vehiclePosition.y(), vehiclePosition.z()), vehiclePosition.yawOffset() + absoluteVehicleCarPositionAndRotation.yaw, oscillationAmount, offsetVector, offsetRotation, absoluteVehicleCarPositionAndRotation, ridingCarPositionAndRotation, cameraShakeOffset);
+                                                                                }
                                                                         }
                                                                 }
                                                         });
@@ -460,6 +465,8 @@ public final class RenderVehicles {
                         logVehicleFailure(vehicle.getId(), t);
                 }
                 });
+
+                AiPassengerEntityManager.endFrame();
 
                 // Publish the car boxes gathered this frame (also prunes stale ones), then run the
                 // "knocked flying by a passing train" impulse check (zhuang fei) — once per frame,
@@ -497,6 +504,7 @@ public final class RenderVehicles {
         /** Releases session state when leaving a world, before rendering can stop. */
         public static void clear() {
                 cachedCollisionLevel = null;
+                AiPassengerEntityManager.clear();
                 VehicleCollisions.clear();
                 RIDING_PLAYER_INTERPOLATIONS.clear();
         }
@@ -917,15 +925,22 @@ public final class RenderVehicles {
                 }
 
                 // Transform position
+                final Vector rotatedPassengerOffset = interpolatedPosition.rotateZ(playerCarPositionAndRotation.roll).rotateX(playerCarPositionAndRotation.pitch).rotateY(playerCarPositionAndRotation.yaw);
+                final Vector passengerWorldPosition = playerCarPositionAndRotation.position.add(rotatedPassengerOffset);
                 final PositionAndRotation playerRenderingPositionAndRotation = getRenderPositionAndRotation(
                         offsetVector, offsetRotation,
                         ridingCarPositionAndRotation,
-                        new PositionAndRotation(playerCarPositionAndRotation.position.add(interpolatedPosition.rotateZ(playerCarPositionAndRotation.roll).rotateX(playerCarPositionAndRotation.pitch).rotateY(playerCarPositionAndRotation.yaw)), 0, 0, 0),
+                        new PositionAndRotation(passengerWorldPosition, 0, 0, 0),
                         cameraShakeOffset
                 );
 
                 final Minecraft minecraftClient = Minecraft.getInstance();
                 if (offsetVector != null || CullingHelper.getDistanceFromCamera(playerRenderingPositionAndRotation.position.x(), playerRenderingPositionAndRotation.position.y(), playerRenderingPositionAndRotation.position.z()) <= minecraftClient.levelRenderer.getLastViewDistance() * 16) {
+                        if (aiPassenger != null && playerEntity instanceof AiPassengerEntity aiEntity) {
+                                final float entityYaw = (float) (Math.toDegrees(additionalRotation) - 90.0D);
+                                aiEntity.syncState(passengerWorldPosition.x(), passengerWorldPosition.y(), passengerWorldPosition.z(), entityYaw, 0.0F, 0.0D);
+                                AiPassengerEntityManager.touch(aiEntity);
+                        }
                         final StoredMatrixTransformations storedMatrixTransformations = getStoredMatrixTransformations(offsetVector == null, playerRenderingPositionAndRotation, -oscillationAmount / 2);
 
                         // Sample the packed world light at the rider's actual position.

@@ -121,6 +121,11 @@ dependencies {
 
 	implementationAndShadow("org.mtr:transport-simulation-core:+")
 	implementationAndShadow("com.logisticscraft:occlusionculling:+")
+	// Compile-only Sodium API for the optional VertexBufferWriter fast path in
+	// StoredVertexData (never bundled; looked up reflectively at runtime).
+	modCompileOnly("maven.modrinth:sodium:${if (sc.current.version.startsWith("1.21.4")) "mc1.21.4-0.6.13-fabric" else "mc1.21.1-0.8.15-fabric"}") {
+		isTransitive = false
+	}
 	implementationAndInclude("gg.essential:elementa:${property("dependency.elementa")}")
 	implementationAndInclude("org.jetbrains.kotlin:kotlin-stdlib:+")
 	implementation("org.jspecify:jspecify:+")
@@ -200,6 +205,26 @@ tasks {
 		}
 	}
 
+	val verifyResourcePackCreatorWebsiteTask = register("verifyResourcePackCreatorWebsite") {
+		group = "verification"
+		description = "Verifies that the Resource Pack Creator website is embedded in the generated WebserverResources source."
+		doLast {
+			val generated = project.rootDir.resolve("src/main/java/org/mtr/generated/WebserverResources.java")
+			val content = if (generated.isFile) generated.readText() else ""
+			val hasIndex = content.contains("case \"index.html\":")
+			val hasScript = content.contains("case \"main-") || content.contains("case \"polyfills-") || content.contains("case \"main.js\":")
+			val hasCss = content.contains("case \"styles-") || content.contains("case \"styles.css\":")
+			if (!generated.isFile || content.length < 100_000 || !hasIndex || !hasScript || !hasCss) {
+				throw GradleException(
+					"Resource Pack Creator website is missing from the generated org/mtr/generated/WebserverResources.java " +
+						(if (!generated.isFile) "file is absent" else "size=${content.length}, indexHtml=$hasIndex, script=$hasScript, stylesheet=$hasCss") +
+						". Run setupFiles (which builds website/ and embeds website/dist/website/browser) before building."
+				)
+			}
+			println("Resource Pack Creator website verified in WebserverResources.java (${content.length} chars)")
+		}
+	}
+
 	shadowJar {
 		configurations = listOf(project.configurations["shadowBundle"])
 		// The whole Transport-Simulation-Core dependency stays out of minimize(): its
@@ -213,6 +238,7 @@ tasks {
 		relocate("de.javagl", "org.mtr.libraries.de.javagl")
 
 		dependsOn(verifyTransportSimulationCoreTask)
+		dependsOn(verifyResourcePackCreatorWebsiteTask)
 	}
 
 	remapJar {

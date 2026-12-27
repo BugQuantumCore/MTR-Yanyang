@@ -2,6 +2,45 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.29 (2026-12-27)
+
+依据《MTR-Yanyang 1.21.x 资源包创建器无法打开 + 全量审查报告》（C1–C9、H2、R10、R20、L2/L3/L5/L6、TSC S7/S9/S11）与《AI 乘客以 minecraft:player 形式实现的方案》修复，并将 AI 乘客改为真正的 `minecraft:player` 实体。
+
+### 资源包创建器与网站（C1–C9）
+
+- **C1/C8：创建器页面无法打开的真实原因**：创建器固定挂载在 `/creator/`，但 `website/package.json` 仍用 `--base-href a`，且 `DataService.getUrl` 用 `document.baseURI` 解析 API。`<base href="a">` 在 `/creator/` 下把相对资源解析为 `/creator/a/...`；同时 API 实际应位于站点根 `/mtr/api/creator/*`，解析到 `/creator/mtr/api/...` 会命中创建器静态 Servlet 并返回 HTML。现构建改用 `--base-href /creator/`，`DataService.getUrl` 直接使用 `location.origin + /mtr/api/creator/`，页面资源与 API 路由均落到正确位置。
+- **C2/C9：缺失资源返回 200 HTML 掩盖错误**：`ResourcePackCreatorWebServlet` 原先对任意缺失资源返回 200 HTML 回退页，且用 `String#replace` 删除路径中所有 `/creator/`。现仅 `index.html` 缺失时返回说明页；其他缺失资源（JS/CSS 等）返回标准 `404 Not Found`；前缀改为 `substring(expectedPath.length())` 只剥离一次；增加 `..` 路径穿越拦截与异常 500 处理。
+- **C3：发布构建未校验 MTR 创建器网站**：`build-fabric.gradle.kts` 与 `build-neoforge.gradle.kts` 仅校验 TSC 的 `org/mtr/core/generated/WebserverResources.class`。现新增 `verifyResourcePackCreatorWebsite` 任务（检查生成的 `org/mtr/generated/WebserverResources.java` 大小与 `index.html`、`main-*`/`styles-*` 条目）并挂到 `shadowJar`；与既有 `verifyTransportSimulationCore` 一起保证两个网站都真正嵌入发布包。
+- **C4：上传 zip 先重置后校验**：`ResourcePackCreatorUploadServlet` 在上一版已改为归档校验通过后才 `reset()`；本版进一步把 `ResourcePackCreatorUploadServlet` 的转换构建提前到重置之前，并将 `CustomResourcesConverter` 异常改为返回 400 且保留当前会话；无 `mtr:mtr_custom_resources.json`、条目/大小超限等均返回带 `{"error": ...}` 的 400 响应。
+- **C5/C6 复核**：`.28` 已有修复（`SoundComponent` 试听使用 `replaceWrapper=false`，模型选择列表使用 `Object.create(null)`、重名追加序号并以 `hasOwnProperty` 匹配），本版复核确认无问题；未改动。
+- **C7：API 错误显示**：`DataService` 现在从服务器 `{"error": "..."}` / `statusText` / HTTP 状态提取可读消息；服务端各创建器 Servlet 的 400 响应不再是空 `{}` 而是带具体原因的 JSON，错误条可显示原因且不替换当前编辑器状态；上传失败仍释放 busy 状态。
+- **上传/导出错误信息**：操作的更新解析失败、试听参数缺失、导出名称/描述无效等均返回可读错误 JSON。
+
+### 渲染/性能/工具复核（H2、R10、R20、L2、L3、L5、L6）
+
+- **R10：Sodium 顶点写入提示（已实现）**：新增 `SodiumStoredVertexConsumer` 实现 Sodium `VertexBufferWriter`（`push` 与 `sodium$push` 两个版本的方法名均提供，解码 EntityVertex 布局的 36 字节顶点：位置/UV/打包法线），通过 `SodiumStoredVertexConsumerFactory` 反射探测并加载；未安装 Sodium 时无类加载风险并回退原消费者。构建中以 `modCompileOnly`（Fabric）/`compileOnly`（NeoForge）引入对应版本 Sodium API（1.21.1 系列 0.8.15、1.21.4 系列 0.6.13），不打包依赖。
+- **H2：地图瓦片**：`MapTileResource` 列生成改为 1.5 ms 时间预算（至少 1 列、最多 8 列）而非固定列数；使用可变 `BlockPos` 与原始 RGB 整数计算，移除逐像素 `Color`/`BlockPos` 分配；颜色与光照结果保持一致。
+- **L2：乘客在线皮肤默认关闭**：`PassengerSkinManager` 默认 `onlineSkins=false`（首次运行配置文件也写 `false`），不再默认向 Mojang/CSL 请求 102 个预置账号皮肤；需要真实正版皮肤的用户可显式改为 `true`。已有显式 `true` 的旧配置保持开启。
+- **R20/L3/L5/L6 复核**：当前代码已有 R20 候选节点缓存 + 20 帧重扫、`MTRClient.findDepot` 方块位置缓存、`RailActionModule` 每 tick 合并广播、`LoopingSoundInstance` 停止/重启；均为 `.26`/`.27` 已修复项，本版复核无需改动。
+
+### TSC（S7/S9/S11）
+
+- **S7：轨道/乘客客户端扫描**：`Simulator` 新增 `RailSpatialIndex`（256 格均匀网格，`sync()` 时重建）；`Rail.tickUpdate()` 只做阻塞信号集合快照更新并返回 `needsUpdate`，客户端推送改为按每个客户端更新半径查询网格单元后再做精确 `closeTo` 过滤，复杂度由 O(轨道×客户端) 降为 O(轨道 + 候选)。`Home.tick` 在无客户端连接时跳过广播循环。
+- **S9：立即部署忽略信号与其他列车**：`Simulator.instantDeployDepots` 不再向 `simulateVehicles` 传 `null` 位置表，而是维护与正常 tick 相同的双代车辆位置表并按秒轮转；每个 sidings 模拟都带信号/其他车辆占位，超长或异常 siding 逐项隔离。
+- **S11：损坏存档启动崩溃**：除既有 `Siding.initVehiclePositions` 逐车 try/catch 外，`Simulator` 构造时对 depot 初始化、siding 车辆位置初始化、每个 home 的乘客 `writeVehicleCache` 逐项 try/catch 并记录日志，单个损坏条目不再中止启动。
+
+### AI 乘客：真正的 `minecraft:player` 实体
+
+- **客户端 `AiPassengerEntity extends RemotePlayer`**：每个可见/车载 AI 乘客现在是在 `ClientLevel` 实体存储中注册的真实 `AbstractClientPlayer`（`EntityType.PLAYER`，UUID=`new UUID(passengerId,0)`，名称同 TSC 乘客）；`ClientLevel.addEntity` 会自动将其加入 `ClientLevel#players()` 与客户端 ticking 列表，其他客户端模组可通过标准实体/玩家 API 发现、读取位置/朝向/皮肤。`getSkin()` 直接返回 `PassengerSkinManager.getSkin(passengerId)`；`tick()` 为空（状态由 TSC 数据驱动，不运行客户端玩家逻辑）；`isPushable/isPickable/shouldShowName` 为 false；`shouldRenderAtSqrDistance` 返回 false 避免与 MTR 现有模型渲染器重复绘制，视觉与姿态保持不变。`AiPassengerEntityManager` 提供 2048 LRU、80 帧未使用淘汰、维度切换/断开清理。
+- **服务端伪玩家 `ServerAiPassengerManager`**：在服务器每 tick（每 2 tick 快照）于模拟器线程计算在线真实玩家 96 格范围内的 AI 乘客近似世界坐标（空闲漫游/步行插值/站台候车/车载头部附近确定性偏移），在服务器线程创建/更新每维度最多 64 个伪玩家并分批创建（每次快照最多 8 个）。Fabric 使用 `FabricAiPassengerPlayer extends Fabric FakePlayer`，NeoForge 使用 `NeoForgeAiPassengerPlayer extends NeoForge FakePlayer`，均为真正的 `ServerPlayer`（`minecraft:player`），通过 `ServerLevel.addFreshEntity` 同时进入服务端实体存储与 `ServerLevel#players()`，服务端模组可通过 `players()`、`getPlayers(predicate)`、`getEntities(EntityType.PLAYER)`、`instanceof Player/AiPassengerServerPlayer` 等正常识别与访问。伪玩家 `broadcastToPlayer` 恒为 false（真实客户端不会收到重复玩家实体）、tick 为空、`shouldBeSaved` 为 false（不写入存档）；60 tick 未出现在快照中即从世界移除，并通过新增 `PlayerListAccessor` mixin 清理 `PlayerList` 的 stats/advancements 缓存条目，避免长期会话内存积累。
+- **语言与通信**：AI 乘客实体创建、注册、渲染与 TSC 数据交互必须操作 Minecraft JVM 对象，继续以 Java 实现并避免逐帧对象分配；项目原生管线（C++/Rust）继续使用 Panama FFM（JDK 22+，旧 JVM 回退 Java），本版未引入任何 JNI。
+
+### 验证与限制
+
+- 本地：`Transport-Simulation-Core` 使用 Gradle 9.8.0 离线编译成功并运行 `test`（含 `path-computation`，全部通过）；全部修改 Java 通过 java-parser 语法校验及 Stonecutter 1.21.1/1.21.4 双目标预处理校验；JSON 配置校验通过。
+- CI：四目标 `Build 1.21.x` 与七平台 `Native Vulkan OBJ pipeline`；网站构建/嵌入由新增校验任务检查。
+- 限制：本地无 Minecraft 客户端/服务端运行环境且未完成网站 npm 构建，客户端/服务端的实机表现（实体可见性、皮肤、车载位置、模组查询、创建器浏览器打开）未在游戏内实测；伪玩家位置为不含客户端地面扫描的近似坐标；每维度最多 64 个近玩家伪乘客（范围 96 格），远处乘客不创建伪玩家。
+
 ## 4.1.0-beta-2.yanyang.28 (2026-12-24)
 
 基于《MTR-Yanyang 1.21.x + tsc-1.21.x 全量复审报告（手动驾驶与 20 秒卡顿）》修复。报告新增 13 项（MD1–MD6、GC1–GC7）；本版修复 MD1–MD6、GC2/GC4/GC5 并进一步降低 R20 节点扫描频率，其余条目逐一复核说明。

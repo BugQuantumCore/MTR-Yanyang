@@ -68,7 +68,17 @@ public abstract class AbstractResourcePackCreatorServlet extends HttpServlet {
 	}
 
 	protected static void returnErrorResponse(HttpServletResponse httpServletResponse, AsyncContext asyncContext) {
-		ServletBase.sendResponse(httpServletResponse, asyncContext, new JsonObject().toString(), "", HttpResponseStatus.BAD_REQUEST);
+		returnErrorResponse(httpServletResponse, asyncContext, "请求无法完成");
+	}
+
+	/**
+	 * Sends a 400 JSON error body that the web UI can display verbatim instead of a bare
+	 * empty object (which previously collapsed into a generic "连接失败" page).
+	 */
+	protected static void returnErrorResponse(HttpServletResponse httpServletResponse, AsyncContext asyncContext, String message) {
+		final JsonObject errorObject = new JsonObject();
+		errorObject.addProperty("error", message);
+		ServletBase.sendResponse(httpServletResponse, asyncContext, errorObject.toString(), ServletBase.getMimeType("json"), HttpResponseStatus.BAD_REQUEST);
 	}
 
 	protected static void uploadResource(String name, byte[] bytes, String content) {

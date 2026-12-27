@@ -29,7 +29,7 @@ public record StoredVertexData(
 	}
 
 	public static void write(ModelPart modelPart, ObjectArrayList<StoredVertexData> storedVertexDataList) {
-		final StoredVertexConsumer storedVertexConsumer = new StoredVertexConsumer();
+		final StoredVertexConsumer storedVertexConsumer = SodiumStoredVertexConsumerFactory.create();
 		modelPart.render(new PoseStack(), storedVertexConsumer, IGui.MAX_LIGHT_INTERIOR, OverlayTexture.NO_OVERLAY);
 		for (int i = 0; i < storedVertexConsumer.vertexEntries.size(); i++) {
 			storedVertexDataList.add(new StoredVertexData(
@@ -68,11 +68,21 @@ public record StoredVertexData(
 		));
 	}
 
-	private static class StoredVertexConsumer implements VertexConsumer {
+	/**
+	 * Package-private capture consumer used by {@link StoredVertexData#write}. Fields are
+	 * package-private so the optional Sodium fast path can append decoded vertices directly.
+	 */
+	static class StoredVertexConsumer implements VertexConsumer {
 
-		private final ObjectArrayList<Vector3f> vertexEntries = new ObjectArrayList<>();
-		private final ObjectArrayList<Vector2f> textureEntries = new ObjectArrayList<>();
-		private final ObjectArrayList<Vector3f> normalEntries = new ObjectArrayList<>();
+		final ObjectArrayList<Vector3f> vertexEntries = new ObjectArrayList<>();
+		final ObjectArrayList<Vector2f> textureEntries = new ObjectArrayList<>();
+		final ObjectArrayList<Vector3f> normalEntries = new ObjectArrayList<>();
+
+		synchronized void appendCapturedVertex(float x, float y, float z, float u, float v, float normalX, float normalY, float normalZ) {
+			vertexEntries.add(new Vector3f(x, y, z));
+			textureEntries.add(new Vector2f(u, v));
+			normalEntries.add(new Vector3f(normalX, normalY, normalZ));
+		}
 
 		@Override
 		public VertexConsumer addVertex(float x, float y, float z) {

@@ -37,17 +37,22 @@ public final class MapTileResource extends CachedFileResource {
 	private static final int LIFESPAN = 3000;
 	private static final int WATER_DEPTH_CHECK = 16;
 	/**
-	 * Columns rendered per game call. A tile is 256 columns of 256 samples; doing all
-	 * of them synchronously (about 66k world queries) in the chunk-load callback or the
-	 * map UI rendered a visible frame spike. Four columns per request completes a tile
-	 * in roughly a second of visible frames while keeping each step sub-millisecond.
+	 * Time budget for one incremental column slice. A 256×256 tile needs 66k world
+	 * queries; the map UI calls {@code getTile} once per visible tile every frame, so
+	 * bounding each call to ~1.5 ms of work (at least one column, at most eight) keeps
+	 * frame pacing stable on both fast and slow CPUs instead of assuming a fixed
+	 * column count. The tile finishes over successive frames and is persisted once
+	 * complete.
 	 */
-	private static final int COLUMNS_PER_STEP = 4;
+	private static final long STEP_BUDGET_NANOS = 1_500_000L;
+	private static final int MAX_COLUMNS_PER_STEP = 8;
 
 	@Nullable
 	private ImageConverter pendingConverter;
 	private int pendingColumn;
 	private boolean generating;
+	private final BlockPos.MutableBlockPos scanPos = new BlockPos.MutableBlockPos();
+	private final BlockPos.MutableBlockPos waterScanPos = new BlockPos.MutableBlockPos();
 
 	// See https://github.com/jpenilla/squaremap/blob/master/common/src/main/java/xyz/jpenilla/squaremap/common/data/BiomeColors.java
 	private static final ObjectArrayList<Block> GRASS_COLOR_BLOCKS = ObjectArrayList.of(
@@ -83,10 +88,14 @@ public final class MapTileResource extends CachedFileResource {
 			pendingConverter = new ImageConverter(oldData);
 			pendingColumn = 0;
 		}
-		final int endColumn = Math.min(MapTileProvider.TILE_SIZE, pendingColumn + COLUMNS_PER_STEP);
-		while (pendingColumn < endColumn) {
+		final int startColumn = pendingColumn;
+		final long deadline = System.nanoTime() + STEP_BUDGET_NANOS;
+		while (pendingColumn < MapTileProvider.TILE_SIZE && pendingColumn - startColumn < MAX_COLUMNS_PER_STEP) {
 			renderColumn(pendingConverter, pendingColumn);
 			pendingColumn++;
+			if (System.nanoTime() >= deadline) {
+				break;
+			}
 		}
 		if (pendingColumn < MapTileProvider.TILE_SIZE) {
 			generating = true;
@@ -111,8 +120,8 @@ public final class MapTileResource extends CachedFileResource {
 
 	private void renderColumn(ImageConverter imageConverter, int x) {
 		Integer previousY = null;
+		final int blockX = chunkX * MapTileProvider.TILE_SIZE + x;
 		for (int z = -1; z < MapTileProvider.TILE_SIZE; z++) {
-			final int blockX = chunkX * MapTileProvider.TILE_SIZE + x;
 			final int blockZ = chunkZ * MapTileProvider.TILE_SIZE + z;
 
 			// Only draw for loaded chunks
@@ -129,7 +138,7 @@ public final class MapTileResource extends CachedFileResource {
 						/*final int minY = world.getMinBuildHeight();
 //
 *///? }
-						if (currentY < minY || !world.isEmptyBlock(new BlockPos(blockX, currentY, blockZ))) {
+						if (currentY < minY || !world.isEmptyBlock(scanPos.set(blockX, currentY, blockZ))) {
 							break;
 						} else {
 							currentY--;
@@ -150,23 +159,24 @@ public final class MapTileResource extends CachedFileResource {
 				}
 
 				final float newElevationShadow = elevationShadow == 0 ? 0.9F : elevationShadow;
-				final BlockPos finalPos = new BlockPos(blockX, blockY, blockZ);
+				scanPos.set(blockX, blockY, blockZ);
 
 				// Figure out light level
 				final float lightLevel;
 				if (mapType == MapTileProvider.MapType.DYNAMIC) {
-					final BlockPos lightReferencePos = finalPos.above();
-					lightLevel = (Math.max(world.getBrightness(LightLayer.BLOCK, lightReferencePos), world.getBrightness(LightLayer.SKY, lightReferencePos)) + 5) / 20F;
+					scanPos.setY(blockY + 1);
+					lightLevel = (Math.max(world.getBrightness(LightLayer.BLOCK, scanPos), world.getBrightness(LightLayer.SKY, scanPos)) + 5) / 20F;
+					scanPos.setY(blockY);
 				} else {
 					lightLevel = 1;
 				}
 
-				// Blend and draw pixel
-				final Color color = getBlockColor(finalPos);
-				final int r = Math.round(color.getRed() * newElevationShadow * lightLevel);
-				final int g = Math.round(color.getGreen() * newElevationShadow * lightLevel);
-				final int b = Math.round(color.getBlue() * newElevationShadow * lightLevel);
-				imageConverter.setPixel(x, z, new Color(r, g, b).getRGB());
+				// Blend and draw pixel using primitive colours (no Color allocation per pixel)
+				final int rgb = getBlockColorRgb(scanPos);
+				final int r = Math.round(((rgb >> 16) & 0xFF) * newElevationShadow * lightLevel);
+				final int g = Math.round(((rgb >> 8) & 0xFF) * newElevationShadow * lightLevel);
+				final int b = Math.round((rgb & 0xFF) * newElevationShadow * lightLevel);
+				imageConverter.setPixel(x, z, 0xFF000000 | (r << 16) | (g << 8) | b);
 			} else {
 				previousY = null;
 			}
@@ -247,43 +257,46 @@ public final class MapTileResource extends CachedFileResource {
 	 * Get the block colour at the specified position, taking into account grass, foliage, and water colours.
 	 * For water, draw some underwater blocks as well.
 	 *
-	 * @param blockPos the position to get the colour
-	 * @return the block colour (RGB)
+	 * @param blockPos the position to get the colour (mutable scratch position)
+	 * @return the packed RGB colour (no alpha)
 	 */
-	private Color getBlockColor(BlockPos blockPos) {
+	private int getBlockColorRgb(BlockPos blockPos) {
 		final BlockState blockState = world.getBlockState(blockPos);
 		final Block block = blockState.getBlock();
 		final int defaultColor = blockState.getMapColor(world, blockPos).col;
 		final BiomeSpecialEffects biomeEffects = world.getBiome(blockPos).value().getSpecialEffects();
 
 		if (GRASS_COLOR_BLOCKS.contains(block)) {
-			return new Color(biomeEffects.getGrassColorOverride().orElse(defaultColor));
+			return biomeEffects.getGrassColorOverride().orElse(defaultColor) & 0xFFFFFF;
 		} else if (FOLIAGE_COLOR_BLOCKS.contains(block)) {
-			return new Color(biomeEffects.getFoliageColorOverride().orElse(defaultColor));
+			return biomeEffects.getFoliageColorOverride().orElse(defaultColor) & 0xFFFFFF;
 		} else if (block.defaultMapColor() == MapColor.WATER) {
+			final int baseX = blockPos.getX();
+			final int baseY = blockPos.getY();
+			final int baseZ = blockPos.getZ();
 			for (int i = 1; i < WATER_DEPTH_CHECK; i++) {
-				final BlockPos checkPos = blockPos.below(i);
-				if (world.getBlockState(checkPos).getMapColor(world, checkPos) != MapColor.WATER) {
-					return blendColors(getBlockColor(checkPos), WATER_DEPTH_CHECK - i, new Color(biomeEffects.getWaterColor()), i + WATER_DEPTH_CHECK);
+				waterScanPos.set(baseX, baseY - i, baseZ);
+				if (world.getBlockState(waterScanPos).getMapColor(world, waterScanPos) != MapColor.WATER) {
+					return blendColors(getBlockColorRgb(waterScanPos), WATER_DEPTH_CHECK - i, biomeEffects.getWaterColor(), i + WATER_DEPTH_CHECK);
 				}
 			}
-			return new Color(biomeEffects.getWaterColor());
+			// Restore the caller's scratch position for the recursive call chain.
+			blockPos.set(baseX, baseY, baseZ);
+			return biomeEffects.getWaterColor() & 0xFFFFFF;
 		} else {
-			return new Color(defaultColor);
+			return defaultColor & 0xFFFFFF;
 		}
 	}
 
-	private static Color blendColors(Color color1, int weight1, Color color2, int weight2) {
-		final int r1 = color1.getRed();
-		final int g1 = color1.getGreen();
-		final int b1 = color1.getBlue();
-		final int r2 = color2.getRed();
-		final int g2 = color2.getGreen();
-		final int b2 = color2.getBlue();
-		final int r = (r1 * weight1 + r2 * weight2) / (weight1 + weight2);
-		final int g = (g1 * weight1 + g2 * weight2) / (weight1 + weight2);
-		final int b = (b1 * weight1 + b2 * weight2) / (weight1 + weight2);
-		return new Color(r, g, b);
+	private static int blendColors(int rgb1, int weight1, int rgb2, int weight2) {
+		final int r1 = (rgb1 >> 16) & 0xFF;
+		final int g1 = (rgb1 >> 8) & 0xFF;
+		final int b1 = rgb1 & 0xFF;
+		final int r2 = (rgb2 >> 16) & 0xFF;
+		final int g2 = (rgb2 >> 8) & 0xFF;
+		final int b2 = rgb2 & 0xFF;
+		final int totalWeight = weight1 + weight2;
+		return (((r1 * weight1 + r2 * weight2) / totalWeight) << 16) | (((g1 * weight1 + g2 * weight2) / totalWeight) << 8) | ((b1 * weight1 + b2 * weight2) / totalWeight);
 	}
 
 	/**

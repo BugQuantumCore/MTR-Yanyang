@@ -6,6 +6,7 @@
         "mixins": [
                 "EntityMoveMixin",
                 "LevelEntityCollisionsMixin",
+                "PlayerListAccessor",
                 "PlayerTeleportationStateAccessor"
         ],
         "client": [

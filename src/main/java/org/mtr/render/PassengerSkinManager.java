@@ -93,7 +93,7 @@ public final class PassengerSkinManager {
 	private static final Object PROFILE_REQUEST_LOCK = new Object();
 
 	private static volatile PlayerSkin[] skinPool;
-	private static volatile boolean onlineSkinsEnabled = true;
+	private static volatile boolean onlineSkinsEnabled = false;
 	private static volatile List<SkinTarget> fetchTargets = List.of();
 
 	private static final AtomicBoolean fetchStarted = new AtomicBoolean(false);
@@ -609,7 +609,7 @@ public final class PassengerSkinManager {
 	}
 
 	private static void readConfig() {
-		boolean online = true;
+		boolean online = false;
 		String newSource = "mojang";
 		String newCslUrl = "https://littleskin.cn";
 		List<String> names = List.of();
@@ -617,7 +617,7 @@ public final class PassengerSkinManager {
 		try {
 			if (Files.exists(configPath)) {
 				final JsonObject config = JsonParser.parseString(Files.readString(configPath, StandardCharsets.UTF_8)).getAsJsonObject();
-				online = !config.has("onlineSkins") || config.get("onlineSkins").getAsBoolean();
+				online = config.has("onlineSkins") && config.get("onlineSkins").getAsBoolean();
 				if (config.has("source")) {
 					newSource = config.get("source").getAsString();
 				}
@@ -652,10 +652,11 @@ public final class PassengerSkinManager {
 
 	/**
 	 * Auto-creates the configuration file with documented defaults on first run: online premium
-	 * skins are ON, drawn from the bundled genuine-account pool.
+	 * skins are OFF by default (vanilla default skins are used; no outbound network traffic) and
+	 * can be opted into explicitly by setting {@code onlineSkins} to true.
 	 */
 	private static void createDefaultConfig() {
-		// Auto-created on first run: online premium skins ON, drawn from the bundled pool.
+		// Auto-created on first run: online skin fetching OFF by default (privacy/network opt-in).
 		final String defaultConfig = """
 				{
 				  "_readme": [
@@ -665,7 +666,7 @@ public final class PassengerSkinManager {
 				    "names: optional explicit player-name list; while non-empty it replaces the bundled genuine-account pool (required for the csl source)",
 				    "refreshMinutes: disk cache TTL in minutes (default 720 = 12 hours)"
 				  ],
-				  "onlineSkins": true,
+				  "onlineSkins": false,
 				  "source": "mojang",
 				  "cslUrl": "https://littleskin.cn",
 				  "names": [],
