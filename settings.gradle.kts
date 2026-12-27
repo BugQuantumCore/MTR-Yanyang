@@ -8,9 +8,11 @@ pluginManagement {
 		maven {
 			url = uri(rootDir.resolve("gradle/vendor-maven"))
 		}
+		// maven.kikugie.dev is omitted: Stonecutter is vendored above and the
+		// host currently times out, which stalled or failed plugin resolution
+		// for the other build plugins. Re-add it only for a future Stonecutter
+		// version bump.
 		gradlePluginPortal()
-		maven("https://maven.kikugie.dev/releases")
-		maven("https://maven.kikugie.dev/snapshots")
 		maven("https://maven.fabricmc.net/")
 		maven("https://maven.neoforged.net/releases/")
 	}
