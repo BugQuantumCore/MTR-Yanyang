@@ -383,192 +383,100 @@ public final class VulkanCompat {
         }
 
         /**
-         * Ceiling for the block-light component fed to MTR-rendered humanoids (AI passengers
-         * and riding players) while Beryl's shader pipeline drives the frame.
+         * Block-light ceiling for MTR-rendered humanoids (AI passengers and riding players) while
+         * Beryl's shader pipeline drives the frame.
          *
-         * <p>Beryl's entity vertex shader ({@code entity.vsh}, verified against
-         * 0.2.0-alpha) turns the block-light lightmap coordinate into an <b>additive warm
-         * emission</b> — {@code texColor * ((uv/256)^2 * 2) * vec3(1.0, 0.7, 0.5)} — instead of
-         * the vanilla lightmap texture sample. At block light 15 that is a {@code 1.76&times;}
-         * warm bloom on every entity; MTR stations keep light level 15 across whole platforms
-         * (mob-spawn-proofing), so every passenger rendered with a truthful packed light
-         * still glows after the yanyang.6 light-sampling fix — the real light simply IS 15.
-         * The yanyang.7 cap of 8 still left a {@code (128/256)^2 &times; 2 = 0.5&times;} warm
-         * bloom that read as glowing on the user's scenes, so the cap is now 4 —
-         * {@code (64/256)^2 &times; 2 &asymp; 0.118&times;}, a faint "standing under a lamp"
-         * warmth instead of a beacon. Plain VulkanMod and OpenGL use the vanilla lightmap
-         * curve and keep the truthful value.</p>
+         * <p>Beryl's entity/block vertex shaders (verified against 0.2.0-alpha) read the packed
+         * lightmap from {@code UV2}: {@code UV2.y} is the sky nibble (bits 20-23) and drives the
+         * ambient and GGX sun/shadow gate; {@code UV2.x} is the block nibble (bits 4-7) and feeds
+         * an additive warm emission {@code texColor * (block / 16)^2 * 2 * (1, 0.7, 0.5)} instead of
+         * vanilla's multiplicative lightmap. At block 15 that is a 1.76x warm bloom; MTR stations
+         * keep block light at 15 across whole platforms, so a truthful packed light makes every
+         * passenger and exterior model glow. Capping only the block nibble at 4 leaves a faint
+         * lamp-lit warmth while the real sky light keeps daytime dimming, tunnels and sun/shadows
+         * correct. Plain OpenGL and plain VulkanMod keep the unmodified packed value.</p>
          */
-        public static final int BERYL_HUMANOID_BLOCK_LIGHT_CAP = 4;
+        public static final int BERYL_HUMANOID_BLOCK_LIGHT_CAP = BerylLight.HUMANOID_BLOCK_LIGHT_CAP;
 
         /**
-         * Caps the block-light component of a packed lightmap value for an MTR-rendered
-         * humanoid while Beryl is driving the frame; a passthrough everywhere else.
-         *
-         * <p>In the packed lightmap format the block component lives in bits 20-23
-         * ({@code blockLight << 20}) and the sky component in bits 4-7 ({@code skyLight << 4}):
-         * {@code LightTexture.pack} builds exactly that, and {@code setLight} splits the int
-         * back into the two lightmap texture coordinates ({@code u2} = block &times; 16 in the
-         * high half — the lightmap texture's horizontal axis is block light — and
-         * {@code v2} = sky &times; 16 in the low half; {@code LightTexture.FULL_BRIGHT} =
-         * {@code 0xF000F0} = {@code pack(15, 15)} is the canonical witness). The yanyang.7/8
-         * version read {@code >> 4 & 0xF} — the <em>sky</em> nibble — and rebuilt the light
-         * as {@code cap << 4 | light & 0xF}, dropping the real block bits entirely and
-         * rewriting the sky nibble: with sky above the cap every rider was force-fed
-         * {@code 0x40} (block 0, sky 4 — glow-free but dim, and the real sky light was
-         * lost), while with sky at or below the cap the light passed through untouched and
-         * lit-platform riders kept the full uncapped block light. The surgery now clamps
-         * the actual block nibble and preserves the sky nibble exactly.</p>
+         * Caps the block-light component (bits 4-7) of a packed lightmap value while Beryl is
+         * driving the frame; a passthrough everywhere else. The sky component (bits 20-23) and all
+         * other bits are preserved exactly.
          *
          * @param packedLight {@code LightTexture.pack(blockLight, skyLight)}
-         * @return the same packed value with the block component clamped to
+         * @return the same packed value with only the block nibble clamped to
          *         {@link #BERYL_HUMANOID_BLOCK_LIGHT_CAP} when Beryl is active, unchanged otherwise
          */
         public static int capBlockLightForBeryl(int packedLight) {
-                if (!isBerylActive()) {
-                        return packedLight;
-                }
-                final int blockLight = packedLight >> 20 & 0xF;
-                if (blockLight <= BERYL_HUMANOID_BLOCK_LIGHT_CAP) {
-                        return packedLight;
-                }
-                return BERYL_HUMANOID_BLOCK_LIGHT_CAP << 20 | packedLight & 0xFF0FFFFF;
+                return isBerylActive() ? BerylLight.capBlockLight(packedLight, BERYL_HUMANOID_BLOCK_LIGHT_CAP) : packedLight;
         }
 
         /**
-         * Block-light component for MTR's brush-overlay family (rail type tints, one-way arrows,
+         * Block-light ceiling for MTR's brush-overlay family (rail type tints, one-way arrows,
          * signal dotted lines, node markers, rail statistics text) while Beryl drives the frame.
          *
-         * <p>See {@link #capBlockLightForBeryl} for the packed layout. The block component feeds
-         * Beryl's additive warm emission {@code 2·(block/16)²·(1−ambient)·(1, 0.7, 0.5)}, so the
-         * humanoid cap of 4 leaves only a faint warmth — the yanyang.10 choice. The yanyang.11
-         * cap is 8: at {@code (8/16)² × 2 = 0.5} the emission keeps the overlays clearly legible
-         * in dark scenes (night, tunnels) where the ambient floor contributes almost nothing,
-         * without any bloom risk (see below).</p>
+         * <p>The block nibble feeds Beryl's additive warm emission; capping it at 8 gives
+         * {@code 2 * (8 / 16)^2 * (1 - ambient) = 0.5 * (1 - ambient)}: visible in dark scenes
+         * (night, tunnels) where the ambient term is small, without a beacon-like bloom.</p>
          */
-        public static final int BERYL_OVERLAY_BLOCK_LIGHT = 8;
+        public static final int BERYL_OVERLAY_BLOCK_LIGHT = BerylLight.OVERLAY_BLOCK_LIGHT_CAP;
 
         /**
          * Sky-light ceiling for the brush-overlay family while Beryl drives the frame.
          *
-         * <p>Beryl's entity vertex shader ({@code entity.vsh}, verified against 0.2.0-alpha)
-         * derives <em>three</em> terms from the packed light, not one:</p>
-         * <ol>
-         *   <li>{@code ambient = (sky/16)²·AmbientLightFactor − NightFactor} (floored at
-         *       {@code MinAmbientLight}), contributing {@code albedo·0.3·ambient};</li>
-         *   <li>{@code sunGate = max(((sky/16)² − 0.5)/0.5, 0)} multiplying the full GGX sun
-         *       term — the gate opens as soon as {@code sky > 11.31};</li>
-         *   <li>the warm emission above, from the block component.</li>
-         * </ol>
-         * <p>yanyang.10 kept {@code sky = 15} and capped only the block nibble. That closed the
-         * emission term but left the gate wide open: the overlay quads face straight up
-         * ({@code normal (0, 1, 0)}), so in daylight they took the <em>full sun GGX term plus the
-         * full sky ambient</em> — saturated type colours (pure yellow, pure cyan) climbed past
-         * r+g+b ≈ 2.0, Beryl's bloom filter threshold ({@code bloom/filter.fsh} discards fragments
-         * below {@code r+g+b < 2.0}), and the overlays bloomed exactly as before. The cap the
-         * user saw was the sun, not the lamp.</p>
-         *
-         * <p>{@code sky = 11} closes the gate exactly: {@code (11/16)² = 0.4727 < 0.5}, zero sun
-         * term, while the ambient floor keeps the overlays readable. MTR's own
-         * {@code IGui.MAX_LIGHT_INTERIOR = 0xF000B0} = {@code pack(15, 11)} — sky 11 — is the
-         * precedent for "fully lit but never sun-gated".</p>
+         * <p>Overlay quads face straight up, so Beryl's GGX sun term applies while the sky nibble
+         * exceeds the gate threshold {@code sqrt(0.5) * 16 = 11.31}. Capping sky at 11 closes the
+         * sun gate exactly ({@code (11 / 16)^2 = 0.4727 < 0.5}) while keeping the ambient floor,
+         * so saturated type colours never bloom in daylight.</p>
          */
-        public static final int BERYL_OVERLAY_SKY_LIGHT = 11;
+        public static final int BERYL_OVERLAY_SKY_LIGHT = BerylLight.OVERLAY_SKY_LIGHT_CAP;
 
         /**
-         * Clamps both lightmap components of a brush-overlay light value for Beryl: block to
-         * {@link #BERYL_OVERLAY_BLOCK_LIGHT}, sky to {@link #BERYL_OVERLAY_SKY_LIGHT}. A
-         * passthrough everywhere else.
-         *
-         * <p>Result: day — {@code ambient ≈ 0.14·albedo + emission ≈ 0.27·texColor·warm}, total
-         * well under the bloom threshold; night — {@code emission ≈ 0.5·(1−ambient)} keeps the
-         * overlays glowing softly like a lamp, never like a beacon. Flashing overlays pulse
-         * through their colour multiplier, which is unaffected by this clamp.</p>
+         * Clamps both lightmap components of a light value for Beryl: block (bits 4-7) to
+         * {@link #BERYL_OVERLAY_BLOCK_LIGHT} and sky (bits 20-23) to
+         * {@link #BERYL_OVERLAY_SKY_LIGHT}. A passthrough everywhere else; all other bits are
+         * preserved untouched.
          *
          * @param packedLight {@code LightTexture.pack(blockLight, skyLight)}
          * @return the same packed value with block clamped to 8 and sky clamped to 11 while
          *         Beryl is active, unchanged otherwise
          */
         public static int overlayLightForBeryl(int packedLight) {
-                if (!isBerylActive()) {
-                        return packedLight;
-                }
-                final int blockLight = Math.min(packedLight >> 20 & 0xF, BERYL_OVERLAY_BLOCK_LIGHT);
-                final int skyLight = Math.min(packedLight >> 4 & 0xF, BERYL_OVERLAY_SKY_LIGHT);
-                // Rewrite exactly the two nibbles; any other bits pass through untouched, the
-                // same discipline as capBlockLightForBeryl.
-                return blockLight << 20 | skyLight << 4 | packedLight & 0xFF0FFF0F;
+                return isBerylActive() ? BerylLight.clampLight(packedLight, BERYL_OVERLAY_BLOCK_LIGHT, BERYL_OVERLAY_SKY_LIGHT) : packedLight;
         }
 
         /**
          * Block-light component baked into EXTERIOR static models while Beryl owns the GL
          * models — the static-mesh companion of {@link #BERYL_HUMANOID_BLOCK_LIGHT_CAP}.
          *
-         * <p>yanyang.8 baked the raw value {@code 0xF00000} believing it to be
-         * {@code LightTexture.pack(0, 15)}. In the packed lightmap format the high 16 bits
-         * are {@code u2} — the <em>block</em> axis of the lightmap texture — so
-         * {@code 0xF00000} is actually {@code pack(15, 0)} ({@code 0xF000F0} =
-         * {@code pack(15, 15)} = {@code LightTexture.FULL_BRIGHT} is the canonical witness).
-         * Every static model therefore shipped with full block emission and zero sky
-         * light: Beryl's entity shader fed the 240/256 block coordinate straight into its
-         * squared warm-emission term while the collapsed sky component closed the ambient
-         * and GGX direct-light gates — entire trains rendered as flat orange-glowing
-         * silhouettes with no shading, in every scene, day or night. That is the yanyang.8
-         * "model rendering much worse" regression.</p>
-         *
-         * <p>The corrected EXTERIOR bake is {@code pack(4, 15)}: block 4 — the same ceiling
-         * the humanoid cap settled on after block 8 still read as glowing — leaves a faint
-         * lamp-lit warmth instead of dead-black silhouettes, while sky 15 keeps Beryl's
-         * ambient, GGX direct lighting, shadow-map occlusion and fog fully working (Beryl's
-         * {@code light.z} direct-light gate needs {@code lightY > 0.707}, which a zeroed
-         * sky coordinate never opens).</p>
+         * <p>Every MTR static model — train bodies, doors, rails, signs, PIDS casings, lift
+         * shells — is built once into a GPU vertex buffer whose {@code UV2} (lightmap) attribute
+         * is frozen at upload. Under Beryl that coordinate is evaluated directly by the entity
+         * shader: sky (bits 20-23) drives ambient and the GGX sun/shadow gate, block (bits 4-7)
+         * feeds additive warm emission. EXTERIOR meshes therefore bake
+         * {@code pack(4, 15)}: full sky light keeps Beryl's shading, shadows and fog working,
+         * while the clamped block nibble prevents the 1.76x warm bloom that made lit-platform
+         * trains and rails lose their material colour. Full-brightness stages keep the
+         * full-bright constant so headlights, light modules and interiors still glow.</p>
          */
-        public static final int BERYL_STATIC_EXTERIOR_BLOCK_LIGHT = 4;
+        public static final int BERYL_STATIC_EXTERIOR_BLOCK_LIGHT = BerylLight.STATIC_EXTERIOR_BLOCK_LIGHT;
 
         /**
-         * The lightmap coordinate baked into a static {@code NewOptimizedModel} vertex
-         * buffer at build time, keyed to the renderer that will own the finished model and
-         * to the render stage the mesh belongs to.
-         *
-         * <p>Every MTR static model — train bodies, doors, rails, signs, PIDS casings, lift
-         * shells — is built once into a GPU vertex buffer whose {@code UV2} (lightmap)
-         * attribute is frozen at upload. The vanilla-GL path deliberately bakes
-         * {@code DEFAULT_LIGHT} = {@code LightTexture.pack(15, 15)} and dims per draw
-         * through the shader colour — the long-standing MTR cartoon look. Beryl's entity
-         * pipeline, however, computes lighting from that baked coordinate (verified against
-         * its {@code entity.vsh}/{@code entity.fsh} 0.2.0-alpha): the sky part drives
-         * ambient and the direct-light gate, and the block part is added straight to the
-         * fragment as a warm emission — {@code texColor * lightX * vec3(1, 0.7, 0.5)}.</p>
-         *
-         * <p>While Beryl owns the GL models the bake is therefore per render stage:</p>
-         * <ul>
-         * <li><b>Full-brightness stages</b> ({@code LIGHT}, {@code ALWAYS_ON_LIGHT},
-         * {@code INTERIOR}, {@code INTERIOR_TRANSLUCENT}) keep the full-bright
-         * {@code pack(15, 15)}. These stages are self-lit by design under every other
-         * renderer, and Beryl's block-light emission is exactly what makes headlight and
-         * light-module parts glow — yanyang.8's uniform zero-block bake silenced the train
-         * model light modules and left interiors dark, the "module group emissive is
-         * wrong" report.</li>
-         * <li><b>{@code EXTERIOR}</b> — the only stage that follows the scene light — bakes
-         * {@code pack(4, 15)}: a faint lamp-lit warmth, never a beacon.</li>
-         * </ul>
-         *
-         * <p>Called from the model build ({@code NewOptimizedModelGroup#build}), which only
-         * ever runs inside {@code CustomResourceLoader#reload()} — the same rebuild that
-         * fires after every Beryl owner flip (the transition grace window defers it), so
-         * the bake variant always matches the renderer that will actually draw the
-         * buffer.</p>
+         * The lightmap coordinate baked into a static {@code NewOptimizedModel} vertex buffer at
+         * build time, keyed to the renderer that will own the finished model and to the render
+         * stage the mesh belongs to. Called from {@code NewOptimizedModelGroup#build} (a model
+         * rebuild happens after every Beryl owner flip, so the bake matches the active renderer).
          *
          * @param isFullBrightness whether the mesh belongs to a full-brightness render stage
-         * @return the lightmap coordinate to bake: the vanilla MTR full-bright constant
-         *         ({@code IGui.DEFAULT_LIGHT} = {@code 0xF000F0}) for non-Beryl renderers
-         *         and for full-brightness stages, {@code pack(4, 15)} for EXTERIOR under Beryl
+         * @return {@code IGui.DEFAULT_LIGHT} = {@code LightTexture.FULL_BRIGHT} ({@code pack(15, 15)})
+         *         for non-Beryl renderers and full-brightness stages, and {@code pack(4, 15)} for
+         *         EXTERIOR meshes under Beryl
          */
         public static int staticModelBakedLight(boolean isFullBrightness) {
                 if (!isBerylActive() || isFullBrightness) {
                         return 0xF000F0;
                 }
-                return BERYL_STATIC_EXTERIOR_BLOCK_LIGHT << 20 | 0xF0;
+                return BerylLight.staticExteriorLight();
         }
 
 

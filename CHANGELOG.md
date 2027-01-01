@@ -2,6 +2,33 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.31 (2027-01-01)
+
+针对 yanyang.30 发布后 VulkanMod/Beryl 下轨道与模型颜色/亮度仍不正确的问题，从全仓库重新核对光照编码、着色路径与资源引用，定位到 Beryl 光照兼容层把 block/sky 两个光照 nibble 写反的根本缺陷并修复。
+
+### 根本原因：打包光照的 block/sky nibble 顺序颠倒
+
+- Minecraft 1.21.1 与 1.21.4 的 `LightTexture.pack(blockLight, skyLight)` 实际为 `blockLight << 4 | skyLight << 20`：**block 光在 bits 4-7，sky 光在 bits 20-23**（`LightTexture.block()` 取 `>> 4`，`LightTexture.sky()` 取 `>> 20`；`VertexConsumer.setLight`/`BufferBuilder` 按小端写入 `UV2`，Beryl `entity.vsh`/`block.vsh` 用 `UV2.x`（block）产生暖色自发光、`UV2.y`（sky）计算环境光与 GGX 太阳/阴影门控）。
+- `VulkanCompat` 及此前多个版本把两个 nibble 当成相反的（注释与掩码均写反）：
+  - `capBlockLightForBeryl(0xF000F0)` 实际输出 `0x004000F0` = `pack(15, 4)`，而不是 `pack(4, 15)`：真正会发光的 block 光仍为 15（1.76× 暖色过曝），真正承担环境/太阳/阴影的 sky 光反被压到 4，轨道与模型因此仍偏色、发红发亮且缺少正常明暗。
+  - `staticModelBakedLight(false)` 同样烘焙 `4 << 20 | 0xF0 = pack(15, 4)`；所有 EXTERIOR 静态模型（列车外壳、车门、标牌等）在 Beryl 下都带最大 block 自发光与几乎为零的 sky 光。
+  - `overlayLightForBeryl` 把 block 上限 8 作用于 sky、sky 上限 11 作用于 block，输出 `pack(11, 8)` 而非 `pack(8, 11)`，轨道工具预览色调与亮度错误。
+  - `MainRenderer` 在 `CapturedModelLight.toPackedLight` 之前调用 Beryl 截断，使 raw 0-15 亮度输入完全绕过上限（截断看到的是 `raw >> 20 == 0`）；`renderModel` 的 legacy 亮度也没有在公共入口归一化，plain GL 的 `lightVariant` 会把这些值当作 packed 使用。
+
+### 修复内容
+
+- 新增 `src/main/java/org/mtr/client/BerylLight.java`：封装与 `LightTexture.pack/block/sky` 位级一致的 `pack/block/sky`、`capBlockLight`（仅截断 block nibble）、`clampLight`（分别截断 block/sky）与 `staticExteriorLight()`（`pack(4, 15)`），并集中定义各上限常量。
+- `VulkanCompat`：`capBlockLightForBeryl`、`overlayLightForBeryl`、`staticModelBakedLight` 全部委托 `BerylLight`；修正 block/sky 掩码与相关文档，公开常量保持兼容。
+- `MainRenderer`：`renderModel` 入口统一做一次 `CapturedModelLight.toPackedLight(light)` 归一化（idempotent），所有下游（light variant、captured replay、native 亮度、Beryl 截断）只处理 packed 值；两处 captured/batched 光照改为先转换再截断。
+- `BakedRailRenderer`：3D 轨道与默认轨道烘焙统一 `capBlockLightForBeryl(toPackedLight(light))`，使用修正后的 block 截断。
+- `src/test/java/org/mtr/client/BerylLightTest.java`：穷举 256 组 block/sky，对每个值校验 `BerylLight.pack/block/sky` 与 `LightTexture.pack/block/sky` 完全一致；校验 block 截断不改变 sky/其他位、overlay 截断分别为 block≤8/sky≤11、EXTERIOR 烘焙为 `pack(4,15)` 且自发光因子 < 0.13。
+- 全仓库复核其他 `>> 20`/`<< 20`/`>> 4` 光照运算：仅 `VulkanCompat` 存在该位序假设；`PositionAndRotation.getDarkenedLightLevel`、`CapturedModelLight`、`RenderRails`、`RenderVehicles`、`PassengerModelRenderer` 等调用点均通过 `LightTexture.pack/block/sky` 或修正后的 helper 处理。
+
+### 验证
+
+- 本地以命名映射 1.21.1 客户端 jar 直接编译并运行 `BerylLightCheck`：256 组 nibble 全部通过；`staticExteriorLight = 0x0F000040`（旧实现为 `0x004000F0`），`capBlockLightForBeryl(FULL_BRIGHT) = 0x0F000040`（旧实现 `0x004000F0`）。
+- 修改 Java 通过 java-parser 语法校验及 Stonecutter 1.21.1/1.21.4 双目标预处理校验；单元测试随 CI 四目标 `Build 1.21.x` 运行。
+
 ## 4.1.0-beta-2.yanyang.30 (2026-12-27)
 
 依据 Minecraft 1.21.1 Fabric 下 VulkanMod、Sodium、Radiance 三次实测日志与 JVM 错误报告（`hs_err_pid22464.log`）定位并修复渲染兼容问题；AI 乘客改为与普通玩家一致的实体行为（碰撞箱、原版玩家渲染与行走动画、按 tick 的移动与速度）。

@@ -501,10 +501,15 @@ public class MainRenderer {
          *                                  a raw 0-15 brightness is still accepted by the captured replay
          */
         public static void renderModel(Object2ObjectOpenHashMap<RenderStage, ObjectArrayList<NewOptimizedModel>> models, StoredMatrixTransformations storedMatrixTransformations, int light) {
+                // Normalise the legacy raw 0-15 brightness once at the public boundary, so every
+                // downstream path (VBO light variants, captured replay, native brightness, Beryl
+                // clamps) receives a real packed LightTexture value. Callers that already pass a
+                // packed value are unchanged (CapturedModelLight.toPackedLight is idempotent).
+                final int packedLight = CapturedModelLight.toPackedLight(light);
                 models.forEach((renderStage, newOptimizedModels) -> newOptimizedModels.forEach(newOptimizedModel -> (renderStage.isTranslucent ? MODEL_RENDERS_TRANSLUCENT : MODEL_RENDERS)
                         .computeIfAbsent(newOptimizedModel, key -> new Object2ObjectOpenHashMap<>())
                         .computeIfAbsent(renderStage, key -> new ObjectArrayList<>())
-                        .add(new ObjectIntImmutablePair<>(storedMatrixTransformations, light))
+                        .add(new ObjectIntImmutablePair<>(storedMatrixTransformations, packedLight))
                 ));
         }
 
@@ -963,7 +968,7 @@ public class MainRenderer {
                         newOptimizedModel.renderCaptured(renderLayer, consumer -> renderDetails.forEach(renderDetailsEntry -> {
                                 try {
                                         renderDetailsEntry.left().transform(matrixStack, offset);
-                                        final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(VulkanCompat.capBlockLightForBeryl(renderDetailsEntry.rightInt()));
+                                        final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : VulkanCompat.capBlockLightForBeryl(CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt()));
                                         final Matrix4f poseMatrix = matrixStack.last().pose();
                                         if (isTranslationOnly(poseMatrix)) {
                                                 // Baked rail cells (and any other purely translated instance) skip
@@ -1019,7 +1024,7 @@ public class MainRenderer {
                                                 // VulkanCompat#capBlockLightForBeryl) so a train on a fully lit
                                                 // platform is not a beacon, while the sky component keeps
                                                 // Beryl's ambient / sun gates working with the truthful value.
-                                                final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(VulkanCompat.capBlockLightForBeryl(renderDetailsEntry.rightInt()));
+                                                final int packedLight = renderStage.isFullBrightness ? LightTexture.FULL_BRIGHT : VulkanCompat.capBlockLightForBeryl(CapturedModelLight.toPackedLight(renderDetailsEntry.rightInt()));
                                                 if (modelDrawMode == VertexFormat.Mode.QUADS) {
                                                         newOptimizedModel.appendCaptured(vc, ms.last(), packedLight);
                                                 } else {

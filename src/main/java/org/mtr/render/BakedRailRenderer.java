@@ -953,7 +953,7 @@ public final class BakedRailRenderer implements IGui {
                                         // pack(4, 15) (VulkanCompat#staticModelBakedLight). Clamp only the
                                         // block nibble while keeping the scene's sky light and daylight
                                         // darkening; passthrough on every other renderer.
-                                        final int packedLight = stage.isFullBrightness ? LightTexture.FULL_BRIGHT : CapturedModelLight.toPackedLight(VulkanCompat.capBlockLightForBeryl(light));
+                                        final int packedLight = stage.isFullBrightness ? LightTexture.FULL_BRIGHT : VulkanCompat.capBlockLightForBeryl(CapturedModelLight.toPackedLight(light));
                                         for (final NewOptimizedModel model : entry.getValue()) {
                                                 model.appendCaptured(cell.recorder(new Bucket(model.texture, stage, model.getDrawMode())), BAKE_POSE_STACK.last(), packedLight);
                                         }
