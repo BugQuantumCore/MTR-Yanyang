@@ -5,6 +5,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColor;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -21,6 +24,7 @@ import net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.ColorProviderRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
 import org.mtr.MTR;
 import org.mtr.fabric.MTRFabric;
@@ -50,6 +54,16 @@ public final class RegistryClient {
 //? if neoforge {
 		/*ModEventBusClient.BLOCK_ENTITY_RENDERERS.add(event -> event.registerBlockEntityRenderer(blockEntityType.get(), factory));
 //
+*///? }
+	}
+
+	public static <T extends Entity> void registerEntityRenderer(ObjectHolder<EntityType<T>> entityType, EntityRendererProvider<T> provider) {
+//? if fabric {
+		EntityRendererRegistry.register(entityType.get(), provider);
+//? }
+
+//? if neoforge {
+		/*ModEventBusClient.ENTITY_RENDERERS.add(event -> event.registerEntityRenderer(entityType.get(), provider));
 *///? }
 	}
 

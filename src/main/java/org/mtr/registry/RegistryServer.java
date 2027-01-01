@@ -13,6 +13,10 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ItemLike;
@@ -35,6 +39,7 @@ import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder;
+import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import org.mtr.fabric.MTRFabric;
 //? }
@@ -121,6 +126,47 @@ public final class RegistryServer {
 //? } else {
 		return new ObjectHolder<>(MTRNeoForge.BLOCK_ENTITY_TYPES.register(registryName, () -> BlockEntityType.Builder.of(factory::apply, blockSupplier.get()).build(null)));
 //? }
+*///? }
+	}
+
+	public static <T extends Entity> ObjectHolder<EntityType<T>> registerEntityType(String registryName, EntityType.Builder<T> builder) {
+//? if fabric {
+//? if >= 1.21.4 {
+		final ResourceKey<EntityType<?>> dataRegistryKey = ResourceKey.create(Registries.ENTITY_TYPE, ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, registryName));
+		final EntityType<T> entityType = builder.build(dataRegistryKey);
+		@SuppressWarnings("unchecked")
+		final EntityType<T> registered = (EntityType<T>) Registry.register(BuiltInRegistries.ENTITY_TYPE, dataRegistryKey, entityType);
+		return new ObjectHolder<>(() -> registered);
+//? } else {
+		/*final EntityType<T> entityType = builder.build(registryName);
+		@SuppressWarnings("unchecked")
+		final EntityType<T> registered = (EntityType<T>) Registry.register(BuiltInRegistries.ENTITY_TYPE, ResourceLocation.fromNamespaceAndPath(MTR.MOD_ID, registryName), entityType);
+		return new ObjectHolder<>(() -> registered);
+*///? }
+//? }
+
+//? if neoforge {
+		/*final Supplier<? extends EntityType<?>> holder;
+//? if >= 1.21.4 {
+		holder = MTRNeoForge.ENTITY_TYPES.register(registryName, identifier -> builder.build(ResourceKey.create(Registries.ENTITY_TYPE, identifier)));
+//? } else {
+		holder = MTRNeoForge.ENTITY_TYPES.register(registryName, () -> builder.build(registryName));
+//? }
+		return new ObjectHolder<>(() -> {
+			@SuppressWarnings("unchecked")
+			final EntityType<T> entityType = (EntityType<T>) holder.get();
+			return entityType;
+		});
+*///? }
+	}
+
+	public static <T extends LivingEntity> void registerEntityAttributes(Supplier<EntityType<T>> entityType, Supplier<AttributeSupplier.Builder> attributes) {
+//? if fabric {
+		FabricDefaultAttributeRegistry.register(entityType.get(), attributes.get().build());
+//? }
+
+//? if neoforge {
+		/*ModEventBus.ENTITY_ATTRIBUTES.add(event -> event.put(entityType.get(), attributes.get().build()));
 *///? }
 	}
 

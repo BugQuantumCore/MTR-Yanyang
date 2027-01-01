@@ -14,7 +14,6 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.registries.DeferredRegister;
 import org.mtr.MTR;
-import org.mtr.data.ServerAiPassengerManager;
 
 @Mod(MTR.MOD_ID)
 public final class MTRNeoForge {
@@ -29,7 +28,6 @@ public final class MTRNeoForge {
 
 	public MTRNeoForge(IEventBus eventBus) {
 		MTR.init();
-		ServerAiPassengerManager.setPlayerFactory(NeoForgeAiPassengerPlayer::new);
 		BLOCKS.register(eventBus);
 		ITEMS.register(eventBus);
 		BLOCK_ENTITY_TYPES.register(eventBus);

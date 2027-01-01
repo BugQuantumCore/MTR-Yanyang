@@ -8,7 +8,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-import org.mtr.tool.PassengerCollisions;
 import org.mtr.tool.VehicleCollisions;
 
 import java.util.ArrayList;
@@ -34,27 +33,25 @@ import java.util.List;
  * routes the injector through the standard machinery. The handler itself must carry a body,
  * hence {@code default} instead of the {@code private} a class mixin would use.</p>
  *
- * <p>The injected tail adds the player-sized boxes that {@link PassengerCollisions} publishes
- * for on-foot AI passengers and the car-sized boxes that {@link VehicleCollisions} publishes
- * for train bodies, so the local player can no longer walk through the platform crowds or
- * stand inside a passing train. Both {@code collect} implementations filter to client-side
- * player movers in the matching dimension and return an empty list everywhere else
- * (dedicated servers, mob pathfinding on the integrated server, non-level implementers) —
- * the injected body then falls straight through, leaving the original return value
- * untouched.</p>
+ * <p>The injected tail adds the car-sized boxes that {@link VehicleCollisions} publishes for
+ * train bodies, so the local player can no longer stand inside a passing train. AI passengers
+ * are real {@code mtr:passenger} entities now and collide through their own vanilla mob
+ * bounding box, so no passenger box is injected here. The {@code collect} implementation
+ * filters to client-side player movers in the matching dimension and returns an empty list
+ * everywhere else (dedicated servers, mob pathfinding on the integrated server, non-level
+ * implementers) — the injected body then falls straight through, leaving the original return
+ * value untouched.</p>
  */
 @Mixin(EntityGetter.class)
 public interface LevelEntityCollisionsMixin {
 
 	@Inject(method = "getEntityCollisions", at = @At("RETURN"), cancellable = true)
 	default void mtr$addPassengerCollisions(Entity entity, AABB collisionBox, CallbackInfoReturnable<List<VoxelShape>> cir) {
-		final List<VoxelShape> passengerShapes = PassengerCollisions.collect(this, entity, collisionBox);
 		final List<VoxelShape> vehicleShapes = VehicleCollisions.collect(this, entity, collisionBox);
-		if (passengerShapes.isEmpty() && vehicleShapes.isEmpty()) {
+		if (vehicleShapes.isEmpty()) {
 			return;
 		}
 		final List<VoxelShape> combined = new ArrayList<>(cir.getReturnValue());
-		combined.addAll(passengerShapes);
 		combined.addAll(vehicleShapes);
 		cir.setReturnValue(combined);
 	}

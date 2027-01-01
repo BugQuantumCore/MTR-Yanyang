@@ -10,6 +10,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.LightTexture;
+//? if >= 1.21.4 {
+import net.minecraft.client.renderer.FogParameters;
+//? }
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.DynamicTexture;
@@ -404,17 +407,14 @@ public class MainRenderer {
                 try (final ProfilerSection ignored3 = ProfilerSection.push("mtr.rails")) {
                         runGuarded("rails", () -> RenderRails.render(matrixStack, vertexConsumerProvider, offset));
                 }
-                try (final ProfilerSection ignored4 = ProfilerSection.push("mtr.passengers")) {
-                        runGuarded("passengers", RenderPassengers::render);
-                }
-                try (final ProfilerSection ignored5 = ProfilerSection.push("mtr.modelsOpaque")) {
+                try (final ProfilerSection ignored4 = ProfilerSection.push("mtr.modelsOpaque")) {
                         try {
                                 runGuarded("models-opaque", () -> renderModel(matrixStack, MODEL_RENDERS, offset));
                         } finally {
                                 MODEL_RENDERS.clear();
                         }
                 }
-                try (final ProfilerSection ignored6 = ProfilerSection.push("mtr.modelsTranslucent")) {
+                try (final ProfilerSection ignored5 = ProfilerSection.push("mtr.modelsTranslucent")) {
                         try {
                                 runGuarded("models-translucent", () -> renderModel(matrixStack, MODEL_RENDERS_TRANSLUCENT, offset));
                         } finally {
@@ -1041,6 +1041,26 @@ public class MainRenderer {
                 // are restored in finally blocks: a throwing draw (disposed buffer, failed
                 // texture bind, bad pose) used to leave depth/blend/cull in the layer's state
                 // and the pose stack one push deeper for everything drawn afterwards.
+                // The entity shader derives its fog distance from the raw vertex Position attribute,
+                // assuming Minecraft's usual CPU-transformed camera-relative vertices. MTR's static
+                // model VBOs instead store model/anchor-relative positions and translate them through
+                // the GPU model-view matrix, so for large-coordinate meshes — the region-shared rail
+                // batches, whose anchor-relative positions span up to a whole region cell and carry a
+                // world Y offset — fog_distance() reads hundreds of blocks and linear_fog() replaces
+                // the albedo with the fog colour (rails turned sky-blue by day and dark-warm at
+                // night). MTR's other static models only escaped this because their local coordinates
+                // are tiny, which also means MTR static models have never been fogged in practice.
+                // Keep that contract explicit by suppressing shader fog for the direct VBO draws and
+                // restoring the frame's fog range immediately afterwards.
+//? if >= 1.21.4 {
+                final FogParameters savedFog = RenderSystem.getShaderFog();
+                RenderSystem.setShaderFog(new FogParameters(1.0E9F, 1.0E9F, savedFog.shape(), savedFog.red(), savedFog.green(), savedFog.blue(), savedFog.alpha()));
+//? } else {
+                /*final float savedFogStart = RenderSystem.getShaderFogStart();
+                final float savedFogEnd = RenderSystem.getShaderFogEnd();
+                RenderSystem.setShaderFogStart(1.0E9F);
+                RenderSystem.setShaderFogEnd(1.0E9F);
+*///? }
                 renderLayer.setupRenderState();
                 try {
                         if (plainGlDraws) {
@@ -1114,6 +1134,12 @@ public class MainRenderer {
                                 VertexBuffer.unbind();
                         }
                         renderLayer.clearRenderState();
+//? if >= 1.21.4 {
+                        RenderSystem.setShaderFog(savedFog);
+//? } else {
+                        /*RenderSystem.setShaderFogStart(savedFogStart);
+                        RenderSystem.setShaderFogEnd(savedFogEnd);
+*///? }
                 }
         }
 

@@ -116,6 +116,7 @@ public final class MTR {
                 Blocks.init();
                 Items.init();
                 BlockEntityTypes.init();
+                PassengerEntityTypes.init();
                 ItemGroups.init();
                 SoundEvents.init();
                 DataComponentTypes.init();

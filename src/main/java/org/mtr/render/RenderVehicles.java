@@ -17,10 +17,7 @@ import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
 import org.mtr.client.*;
-import org.mtr.client.AiPassengerEntity;
-import org.mtr.client.AiPassengerEntityManager;
 import org.mtr.config.Config;
-import org.mtr.core.data.Passenger;
 import org.mtr.core.data.Vehicle;
 import org.mtr.core.data.VehicleCar;
 import org.mtr.core.tool.Utilities;
@@ -74,7 +71,6 @@ public final class RenderVehicles {
                 if (clientWorld == null || clientPlayerEntity == null) {
                         return;
                 }
-                AiPassengerEntityManager.startFrame(clientWorld);
 
                 final double renderDistance = minecraftClient.levelRenderer.getLastViewDistance() * 16;
                 final Vec3 cameraPosition = minecraftClient.gameRenderer.getMainCamera().getPosition();
@@ -410,40 +406,6 @@ public final class RenderVehicles {
                                                                 }
                                                         }
                                                 });
-
-                                                // Render other passengers on this vehicle
-                                                final ObjectArrayList<Passenger> passengers = MinecraftClientData.getInstance().vehicleIdToPassengers.get(vehicle.getId());
-                                                if (passengers != null && vehicleResourceCache != null && !vehicleResourceCache.floorsWithNormalizedArea.isEmpty()) {
-                                                        passengers.forEach(passenger -> {
-                                                                if (carNumber == passenger.getVehicleCarNumber()) {
-                                                                        // The standing position is deterministic per passenger and floor layout; cache it
-                                                                        // so the random sequence, floor lookup and entity aren't redone every frame.
-                                                                        final PassengerRenderCache.VehiclePosition vehiclePosition = PassengerRenderCache.getVehiclePosition(passenger.getId(), vehicleResourceCache.floorsWithNormalizedArea, random -> {
-                                                                                final int floorIndex = Utilities.getIndexFromConditionalList(vehicleResourceCache.floorsWithNormalizedArea, random.nextDouble());
-                                                                                if (floorIndex < 0) {
-                                                                                        return null;
-                                                                                }
-                                                                                final AABB floor = vehicleResourceCache.floorsWithNormalizedArea.get(floorIndex).floor;
-                                                                                return new PassengerRenderCache.VehiclePosition(
-                                                                                        floor.minX + (floor.getXsize() == 0 ? 0 : random.nextDouble(floor.getXsize())),
-                                                                                        // Feet belong on the floor's top surface; the random offset
-                                                                                        // inside the AABB sank AI passengers into thick floors.
-                                                                                        floor.maxY,
-                                                                                        floor.minZ + (floor.getZsize() == 0 ? 0 : random.nextDouble(floor.getZsize())),
-                                                                                        random.nextDouble(Math.PI * 2)
-                                                                                );
-                                                                        });
-                                                                        if (vehiclePosition != null) {
-                                                                                final AiPassengerEntity aiPassengerEntity = AiPassengerEntityManager.getOrCreate(clientWorld, passenger);
-                                                                                if (aiPassengerEntity != null) {
-                                                                                        // Real minecraft:player standee entity (added to the client level for mods), while MTR's
-                                                                                        // model renderer keeps drawing the standing pose and skin.
-                                                                                        renderPlayer(aiPassengerEntity, passenger, -1, gangwayConnectionFloor1.minZ, gangwayConnectionFloor2.maxZ, new Vec3(vehiclePosition.x(), vehiclePosition.y(), vehiclePosition.z()), vehiclePosition.yawOffset() + absoluteVehicleCarPositionAndRotation.yaw, oscillationAmount, offsetVector, offsetRotation, absoluteVehicleCarPositionAndRotation, ridingCarPositionAndRotation, cameraShakeOffset);
-                                                                                }
-                                                                        }
-                                                                }
-                                                        });
-                                                }
                                         }
 
                                         if (canRide) {
@@ -465,8 +427,6 @@ public final class RenderVehicles {
                         logVehicleFailure(vehicle.getId(), t);
                 }
                 });
-
-                AiPassengerEntityManager.endFrame();
 
                 // Publish the car boxes gathered this frame (also prunes stale ones), then run the
                 // "knocked flying by a passing train" impulse check (zhuang fei) — once per frame,
@@ -504,7 +464,6 @@ public final class RenderVehicles {
         /** Releases session state when leaving a world, before rendering can stop. */
         public static void clear() {
                 cachedCollisionLevel = null;
-                AiPassengerEntityManager.clear();
                 VehicleCollisions.clear();
                 RIDING_PLAYER_INTERPOLATIONS.clear();
         }
@@ -867,16 +826,6 @@ public final class RenderVehicles {
          * @param cameraShakeOffset            additional camera shake
          */
         public static void renderPlayer(Player playerEntity, int ridingCar, double minZ, double maxZ, Vec3 playerOffsetVector, double additionalRotation, double oscillationAmount, @Nullable Vec3 offsetVector, @Nullable Double offsetRotation, PositionAndRotation playerCarPositionAndRotation, @Nullable PositionAndRotation ridingCarPositionAndRotation, Vec3 cameraShakeOffset) {
-                renderPlayer(playerEntity, null, ridingCar, minZ, maxZ, playerOffsetVector, additionalRotation, oscillationAmount, offsetVector, offsetRotation, playerCarPositionAndRotation, ridingCarPositionAndRotation, cameraShakeOffset);
-        }
-
-        /**
-         * Renders a real player standing inside a vehicle through the entity render dispatcher.
-         * AI passengers ({@code aiPassenger != null}) are synced to the standing position and
-         * left to the vanilla remote-player renderer (ordinary player model, collision box and
-         * idle pose), so this method returns before scheduling an MTR model draw for them.
-         */
-        public static void renderPlayer(Player playerEntity, @Nullable Passenger aiPassenger, int ridingCar, double minZ, double maxZ, Vec3 playerOffsetVector, double additionalRotation, double oscillationAmount, @Nullable Vec3 offsetVector, @Nullable Double offsetRotation, PositionAndRotation playerCarPositionAndRotation, @Nullable PositionAndRotation ridingCarPositionAndRotation, Vec3 cameraShakeOffset) {
                 Vector interpolatedPosition = null;
 
                 RidingPlayerInterpolation ridingPlayerInterpolation = RIDING_PLAYER_INTERPOLATIONS.get(playerEntity.getUUID());
@@ -936,28 +885,14 @@ public final class RenderVehicles {
 
                 final Minecraft minecraftClient = Minecraft.getInstance();
                 if (offsetVector != null || CullingHelper.getDistanceFromCamera(playerRenderingPositionAndRotation.position.x(), playerRenderingPositionAndRotation.position.y(), playerRenderingPositionAndRotation.position.z()) <= minecraftClient.levelRenderer.getLastViewDistance() * 16) {
-                        if (aiPassenger != null) {
-                                // The entity is rendered by the vanilla remote-player renderer at its
-                                // synced world position; sync its pose/velocity here and skip the
-                                // MTR custom passenger model draw so it is never drawn twice.
-                                if (playerEntity instanceof AiPassengerEntity aiEntity) {
-                                        final float entityYaw = (float) (Math.toDegrees(additionalRotation) - 90.0D);
-                                        aiEntity.syncState(passengerWorldPosition.x(), passengerWorldPosition.y(), passengerWorldPosition.z(), entityYaw, 0.0F);
-                                        AiPassengerEntityManager.touch(aiEntity);
-                                }
-                                return;
-                        }
                         final StoredMatrixTransformations storedMatrixTransformations = getStoredMatrixTransformations(offsetVector == null, playerRenderingPositionAndRotation, -oscillationAmount / 2);
 
                         // Sample the packed world light at the rider's actual position.
-                        // The previous full-bright DEFAULT_LIGHT fed every on-board rider
-                        // (AI passengers and real players alike) a constant-max lightmap
-                        // coordinate: vanilla renders that as flat lighting, but shader
-                        // pipelines (Beryl) read max lightmap coordinates as emissive —
-                        // passengers visibly glowed in tunnels and at night while the car
-                        // body around them dimmed correctly. The platform path
-                        // (RenderPassengers) already samples the real light, so this also
-                        // makes on-board and platform passengers render consistently.
+                        // The previous full-bright DEFAULT_LIGHT fed every on-board rider a
+                        // constant-max lightmap coordinate: vanilla renders that as flat lighting,
+                        // but shader pipelines (Beryl) read max lightmap coordinates as emissive —
+                        // riders visibly glowed in tunnels and at night while the car body around
+                        // them dimmed correctly.
                         //
                         // Beryl goes further: its entity shader turns the block-light
                         // coordinate itself into squared warm emission, and MTR platforms

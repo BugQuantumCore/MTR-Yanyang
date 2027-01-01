@@ -5,7 +5,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.jspecify.annotations.Nullable;
 import org.mtr.MTR;
-import org.mtr.data.ServerAiPassengerManager;
 import org.mtr.core.serializer.JsonReader;
 import org.mtr.core.serializer.SerializedDataBase;
 import org.mtr.core.tool.Utilities;
@@ -62,11 +61,7 @@ public abstract class PacketRequestResponseBase extends PacketHandler {
 					RegistryServer.sendPacketToClient(serverPlayerEntity, getInstance(responseJson.toString()));
 				}
 			} else {
-				serverWorld.players().forEach(serverPlayerEntityNew -> {
-			if (!ServerAiPassengerManager.isAiPassenger(serverPlayerEntityNew)) {
-				RegistryServer.sendPacketToClient(serverPlayerEntityNew, getInstance(responseJson.toString()));
-			}
-		});
+				serverWorld.players().forEach(serverPlayerEntityNew -> RegistryServer.sendPacketToClient(serverPlayerEntityNew, getInstance(responseJson.toString())));
 			}
 			runServerInbound(serverWorld, responseJson);
 		}, SerializedDataBase.class);

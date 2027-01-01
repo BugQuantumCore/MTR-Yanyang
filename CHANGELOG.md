@@ -2,6 +2,30 @@
 
 Concise, newest first. Tag scheme changed at `4.1.0-beta-2.yanyang.4` (previously `YYMTR-4.1.0-beta.N`); the jars are drop-in upgrades of one another.
 
+## 4.1.0-beta-2.yanyang.32 (2027-01-01)
+
+针对“轨道在渲染中仍呈天空蓝/暗红色”以及“AI 乘客仍使用 `minecraft:player`、移动时缺少自然肢体动画”的要求，定位并修复了静态模型雾色覆盖根因，并将 AI 乘客完整重构为真实 `mtr:passenger` 生物。
+
+### 渲染根因：实体着色器的雾距离读取的是非相机相对顶点坐标
+
+- 原版实体着色器（以及 Beryl 的 `entity.vsh`）通过 `fog_distance(Position)` 直接把顶点 `Position` 属性当作相机空间距离。MTR 的静态模型 VBO 存的是模型/锚点相对坐标，再由 GPU model-view 矩阵平移到世界位置：普通小模型坐标只有几格而未暴露，但区域共享的批量轨道顶点坐标可达数百格（并带世界 Y 偏移），`linear_fog` 因此把整条轨道颜色替换为雾色——白天雾色 `#b5d1ff` 使轨道呈天蓝色、只剩深色枕木缝隙，夜晚呈暗红棕色。这不是光照/贴图/顶点数据错误（诊断中顶点位置、UV、烘焙光照与纹理采样均正确）。
+- 修复：`MainRenderer.renderModelEntries` 在直接 VBO 绘制（覆盖普通 GL 与 Beryl/着色管线路径）前保存当前雾参数并将雾起止设为极大值（1.21.4 使用 `FogParameters` 替换 `RenderSystem.getShaderFog()`，1.21.1 使用 `getShaderFogStart/End` + `setShaderFogStart/End`），绘制结束后在 `finally` 中恢复，保证其他实体/地形雾不变。MTR 静态模型本来也未按世界距离做雾化，该修复使实际渲染与既有表现一致。
+- 已清除排查期间加入的全部临时诊断日志/代码。本地 1.21.1 Fabric 实测：OpenGL 与 VulkanMod+Beryl（`shadersOn=true`）下轨道颜色均恢复正常灰黑外观，列车、站台与乘客渲染正常。
+
+### AI 乘客重构为 `mtr:passenger` 实体
+
+- 新增 `org.mtr.entity.PassengerEntity extends PathfinderMob`：真实生物实体，`MobCategory.MISC`，尺寸 `0.6 × 1.8`、眼高 `1.62`（与玩家一致但为原版生物碰撞箱）；`createAttributes()` 注册正常生命值/移动速度/台阶高度；无 AI goals，`removeWhenFarAway=false`、`requiresCustomPersistence=true`、`noSave` + `shouldBeSaved=false`，不会自然消失或写入存档。
+- 新增 `PassengerEntityTypes` 与 `RegistryServer.registerEntityType/registerEntityAttributes`：Fabric 直接注册实体类型与 `FabricDefaultAttributeRegistry`；NeoForge 通过 `MTRNeoForge.ENTITY_TYPES` 与 `EntityAttributeCreationEvent` 注册；实体 ID 为 `mtr:passenger`。
+- 重写 `ServerAiPassengerManager`：每 2 tick 在模拟器线程生成轻量快照，服务端线程对每个目标执行与旧客户端渲染一致的落点算法（原地闲逛连续轨迹、步行段路径插值、站台旁地面扫描、车载按车厢位置确定性偏移），每 tick 驱动实体移动。步行乘客通过原版 `zza`/`setSpeed` 行走输入、平滑转向与受阻跳台阶经 `LivingEntity#travel` 移动（真实重力、方块碰撞、摩擦、推动），由原版 `calculateEntityAnimation` 依据**实际逐 tick 位移**更新 `walkAnimation`；车载乘客禁用重力并按相邻快照速度逐 tick 插值跟随车辆，同时通过同步的 `onVehicle` 标志抑制“原地跑步”行走动画。
+- 新增 `PassengerRenderer`（Fabric/NeoForge 客户端注册）：1.21.1 使用 `MobRenderer<PassengerEntity, PlayerModel<PassengerEntity>>`；1.21.4 新增 `PlayerRenderState` 子类并在 `extractRenderState` 中启用皮肤各层，使用 `PlayerModel` 渲染。模型使用 `PassengerSkinManager` 的确定性皮肤，肢体/手臂/头部动画由同一 `walkAnimation` 驱动的 `PlayerModel#setupAnim` 产生，站立、转身、行走减速均平滑连贯；实体名牌与本地化键 `entity.mtr.passenger` 已添加。
+- 移除旧 `minecraft:player` 方案：删除 `AiPassengerEntity`、`AiPassengerEntityManager`、`FabricAiPassengerPlayer`、`NeoForgeAiPassengerPlayer`、`AiPassengerServerPlayer`、`PlayerListAccessor`、`RenderPassengers`、`PassengerModelRenderer`、`PassengerRenderCache`、`PassengerCollisions` 及 `RenderVehicles` 中的 AI 乘客绘制分支；移除混入中的乘客碰撞箱注入（`LevelEntityCollisionsMixin` 仅保留列车碰撞箱）与服务器伪玩家工厂；客户端不再从渲染帧合成实体，直接渲染服务端通过原版追踪同步的真实 `mtr:passenger`。
+
+### 验证
+
+- 本地 `1.21.1-fabric` 与 `1.21.4-fabric` 均 `compileJava` 通过（1.21.4 的 `FogParameters`、`PlayerRenderState`、`WalkAnimationState.update(float,float,float)`、`getMinY/getMaxY` 差异以 Stonecutter 条件处理）。
+- 新增 `PassengerEntityDefinitionTest`（尺寸与速度常量），Fabric 两目标定向测试通过；全量单元测试仅 Windows 下既有 `WrxRegionTest` 因内存映射文件删除语义失败（与本次改动无关）。
+- 本地 Minecraft 1.21.1 Fabric 实机验证（OpenGL 与 VulkanMod 0.6.7 + Beryl 0.2.0-alpha 两种环境）：传送至含 220 名乘客的居住区后正常生成并追踪 `mtr:passenger` 实体（上限 64），可见玩家皮肤人形模型、名牌“Passenger_… / 乘客”、持续行走/转身与姿态变化；日志无异常；轨道在两种渲染器下颜色正常。
+
 ## 4.1.0-beta-2.yanyang.31 (2027-01-01)
 
 针对 yanyang.30 发布后 VulkanMod/Beryl 下轨道与模型颜色/亮度仍不正确的问题，从全仓库重新核对光照编码、着色路径与资源引用，定位到 Beryl 光照兼容层把 block/sky 两个光照 nibble 写反的根本缺陷并修复。

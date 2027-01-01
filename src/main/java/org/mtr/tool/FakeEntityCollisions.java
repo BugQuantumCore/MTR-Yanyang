@@ -13,7 +13,7 @@ import java.util.List;
  * The lithium-proof half of the fake-entity collision system (为AI乘客和列车提供锂兼容的碰撞回退).
  *
  * <p><b>Why this exists.</b> The primary funnel — the {@code EntityGetter#getEntityCollisions}
- * mixin ({@code LevelEntityCollisionsMixin}) — appends the passenger and train-car boxes to the
+ * mixin ({@code LevelEntityCollisionsMixin}) — appends the train-car boxes to the
  * entity movement-collision list, which makes them perfectly solid on a vanilla installation.
  * <b>Lithium</b>, however, rewrites {@code Entity#collide} from the inside: its
  * {@code entity.collisions.movement} module wraps the inner {@code Level#getEntityCollisions}
@@ -57,7 +57,7 @@ import java.util.List;
  * it returns the player to the surface they crossed a moment ago — visually the same frame, so
  * it reads as a landing, never as a teleport.</p>
  *
- * <p><b>Server safety.</b> Exactly like the registries it reads, this class lives in the shared
+ * <p><b>Server safety.</b> Exactly like the registry it reads, this class lives in the shared
  * {@code tool} package and imports only common (non-client) Minecraft classes, so the dedicated
  * server can load it safely: the registries are never populated there, the fast-path returns
  * before any work happens, and the movement of every server-side entity is untouched. On the
@@ -114,8 +114,7 @@ public final class FakeEntityCollisions {
                 final AABB boundingBox = entity.getBoundingBox();
                 // Include neighbours a correction can reach, not only the original overlap.
                 final AABB queryBox = boundingBox.inflate(MAX_CORRECTION);
-                final List<AABB> boxes = PassengerCollisions.collectBoxes(level, queryBox);
-                boxes.addAll(VehicleCollisions.collectBoxes(level, queryBox));
+                final List<AABB> boxes = VehicleCollisions.collectBoxes(level, queryBox);
                 if (boxes.isEmpty()) {
                         return;
                 }

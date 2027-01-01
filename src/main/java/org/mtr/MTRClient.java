@@ -100,6 +100,8 @@ public final class MTRClient {
 
                 // Passenger skin pool (vanilla defaults + optional online skins via config)
                 PassengerSkinManager.init();
+                // Real mtr:passenger entity renderer (player-shaped model, walk cycle and skin)
+                RegistryClient.registerEntityRenderer(PassengerEntityTypes.PASSENGER, PassengerRenderer::new);
 
                 // Radiance 0.1.6 native startup crash: if the JDK bundles a stale MSVC
                 // runtime DLL, Radiance's C++ core throws an uncaught exception inside
@@ -348,7 +350,6 @@ public final class MTRClient {
                         }
                         mapTileProvider = null;
                         movePlayer = null;
-                        RenderPassengers.clear();
                         RenderVehicles.clear();
                         RenderLifts.clearPathCache();
                         // The baked rail batches, their VBOs and the ClientLevel they were baked
@@ -445,9 +446,6 @@ public final class MTRClient {
                         CustomResourceLoader.reload();
                         ReleasedDynamicTextureRegistry.INSTANCE.reload();
                         PassengerSkinManager.reload();
-                        // The skin pool may have changed: drop per-passenger animation and render caches.
-                        PassengerModelRenderer.clear();
-                        PassengerRenderCache.clear();
                 });
                 EventRegistryClient.registerWorldRenderEvent(MainRenderer::render);
                 EventRegistryClient.registerWorldRenderEndEvent(BlockEntityRenderCulling::end);

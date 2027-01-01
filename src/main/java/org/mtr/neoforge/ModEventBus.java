@@ -6,6 +6,7 @@ package org.mtr.neoforge;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
@@ -26,6 +27,7 @@ public final class ModEventBus {
 	public static BiConsumer<ServerLevel, ChunkAccess> chunkUnloadConsumer = null;
 	public static final Object2ObjectOpenHashMap<String, Function<PacketBufferReceiver, ? extends PacketHandler>> PACKETS = new Object2ObjectOpenHashMap<>();
 	public static final ObjectArrayList<Consumer<PayloadRegistrar>> PAYLOAD_HANDLERS = new ObjectArrayList<>();
+	public static final ObjectArrayList<Consumer<EntityAttributeCreationEvent>> ENTITY_ATTRIBUTES = new ObjectArrayList<>();
 	private static final String PROTOCOL_VERSION = "1";
 
 	@SubscribeEvent
@@ -40,6 +42,11 @@ public final class ModEventBus {
 		if (chunkUnloadConsumer != null && event.getLevel() instanceof ServerLevel serverWorld) {
 			chunkUnloadConsumer.accept(serverWorld, event.getChunk());
 		}
+	}
+
+	@SubscribeEvent
+	public static void entityAttributeCreation(EntityAttributeCreationEvent event) {
+		ENTITY_ATTRIBUTES.forEach(consumer -> consumer.accept(event));
 	}
 
 	@SubscribeEvent
