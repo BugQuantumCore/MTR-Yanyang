@@ -1,8 +1,8 @@
 {
-  "run_id": "52071470494",
-  "source_sha": "16501288eed2b902c198ccd7d15c196926d8ac41",
-  "tag": "4.1.0-beta-2.yanyang.30",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.30 — Sodium 模型竞态、Beryl 轨道光照、Radiance 启动诊断与普通玩家化 AI 乘客",
+  "run_id": "53078943381",
+  "source_sha": "45a924aeaaad26c8e6de887a1bfca5f8f4ff8517",
+  "tag": "4.1.0-beta-2.yanyang.31",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.31 — 修正 Beryl 光照 block/sky nibble 颠倒（轨道与模型颜色/亮度）",
   "notes_file": "notes.md",
   "prerelease": false
 }
