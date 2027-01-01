@@ -1,10 +1,9 @@
-# MTR-Yanyang 4.1.0-beta-2.yanyang.31
+# MTR-Yanyang 4.1.0-beta-2.yanyang.32
 
-- 根因：Beryl 光照兼容层把打包光照的 block/sky nibble 顺序写反。`LightTexture.pack(block, sky)` 实际为 `block << 4 | sky << 20`（block 在 bits 4-7，sky 在 bits 20-23），但 `VulkanCompat` 把 bits 20-23 当 block、bits 4-7 当 sky：
-  - `capBlockLightForBeryl(0xF000F0)` 输出 `pack(15, 4)` 而非 `pack(4, 15)`，block 仍为 15 导致 1.76× 暖色过曝，sky 被压到 4 导致环境/太阳/阴影失效；
-  - `staticModelBakedLight` 为 EXTERIOR 模型烘焙 `pack(15, 4)`，列车外壳、车门、标牌等静态模型在 VulkanMod+Beryl 下持续偏色发亮；
-  - `overlayLightForBeryl` 把两个上限用反，输出 `pack(11, 8)` 而非 `pack(8, 11)`。
-- 修复：新增 `BerylLight` 统一实现与 `LightTexture.pack/block/sky` 位级一致的打包、仅截断 block、分别截断 block/sky 与 `pack(4, 15)` EXTERIOR 烘焙；`VulkanCompat` 三个接口全部委托它；`MainRenderer.renderModel` 在入口统一把 legacy raw 0-15 亮度归一化为 packed（幂等）并改为先转换再截断；`BakedRailRenderer` 同步修正。
-- 验证：新增 JUnit `BerylLightTest`，穷举 256 组 block/sky 对照原版 `LightTexture` 校验全部通过；本地直接位级校验 `staticExteriorLight`/`cap(FULL_BRIGHT)` 为 `0x0F000040`（旧实现 `0x004000F0`）；CI 四目标构建并运行单元测试。
+- 渲染根因：原版实体着色器（含 Beryl `entity.vsh`）的 `fog_distance(Position)` 读取原始顶点坐标；MTR 静态 VBO 使用锚点/模型相对坐标并经 GPU model-view 平移，区域共享轨道批次坐标可达数百格，`linear_fog` 将轨道颜色替换为雾色（白天天蓝、夜晚暗红棕）。修复：`MainRenderer.renderModelEntries` 直接 VBO 绘制前后保存并抑制/恢复着色器雾（1.21.4 `FogParameters`，1.21.1 `setShaderFogStart/End`），覆盖 GL 与 Beryl 路径。
+- AI 乘客重构：新增真实 `mtr:passenger` 实体（`PassengerEntity extends PathfinderMob`，0.6×1.8 原版生物碰撞箱，`PassengerEntityTypes` 跨 Fabric/NeoForge 注册实体与属性，不存档、不自然消失）。`ServerAiPassengerManager` 每 2 tick 获取 TSC 快照并在服务端解析闲逛/步行/站台等待/车载落点，步行实体通过原版物理行走（真实重力、碰撞、转向、跳台阶）并由实际位移驱动 `walkAnimation`；车载实体无重力插值随车并抑制行走动画。
+- 新增 `PassengerRenderer`：`PlayerModel` + `PassengerSkinManager` 皮肤，1.21.1 与 1.21.4 分别适配渲染 API，肢体动画由 `walkAnimation` 驱动。
+- 清理：删除全部旧 `minecraft:player` AI 乘客实现、渲染合成、伪玩家工厂、`PassengerCollisions` 注入与 `PlayerListAccessor` 混入；`RenderVehicles` 仅渲染真实玩家；碰撞由实体自身碰撞箱提供。新增 `entity.mtr.passenger` 语言键与 `PassengerEntityDefinitionTest`。
+- 验证：本地 1.21.1/1.21.4 Fabric 编译与定向单测通过；1.21.1 Fabric 实机在 OpenGL 与 VulkanMod+Beryl 下验证轨道颜色、`mtr:passenger` 生成/追踪/行走动画与碰撞尺寸正常；CI 四目标构建与测试校验。
 
-详见 `CHANGELOG.md` 与 `docs/RELEASE_yanyang.31.zh-CN.md`。
+详见 `CHANGELOG.md` 与 `docs/RELEASE_yanyang.32.zh-CN.md`。

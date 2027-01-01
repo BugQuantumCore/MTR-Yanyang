@@ -1,8 +1,8 @@
 {
-  "run_id": "53078943381",
-  "source_sha": "45a924aeaaad26c8e6de887a1bfca5f8f4ff8517",
-  "tag": "4.1.0-beta-2.yanyang.31",
-  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.31 — 修正 Beryl 光照 block/sky nibble 颠倒（轨道与模型颜色/亮度）",
+  "run_id": "53104488117",
+  "source_sha": "371f41dda5f5cff9ff6a452a08aa84d1c0606483",
+  "tag": "4.1.0-beta-2.yanyang.32",
+  "title": "MTR-Yanyang 4.1.0-beta-2.yanyang.32 — 修复静态模型雾色覆盖并重构 AI 乘客为 mtr:passenger 生物",
   "notes_file": "notes.md",
   "prerelease": false
 }
